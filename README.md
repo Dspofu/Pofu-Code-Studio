@@ -114,13 +114,17 @@ O agente principal recebe os resultados e aplica as alterações. Os subagentes 
 
 Durante a geração, a troca de chat e projeto fica bloqueada. Ao terminar ou parar, a navegação volta a funcionar. Rascunhos, anexos e mensagens ainda na fila ficam separados por conversa enquanto o app está aberto. Sem modelo configurado, o envio mantém o pedido no compositor.
 
-**Novo chat**, `/novo` e o comando remoto abrem uma conversa no mesmo projeto, com campo vazio e contexto zerado. As leituras da conversa anterior não autorizam sobrescrever arquivos na nova conversa.
+**Novo chat**, `/novo` e o comando remoto abrem uma conversa no mesmo projeto, com campo vazio e contexto zerado. As leituras da conversa anterior não autorizam sobrescrever arquivos na nova conversa. Se a conversa atual ainda está vazia (sem mensagens e sem rascunho), ela mesma é o chat novo: cliques seguidos não enchem a lista de conversas vazias.
+
+O botão ao lado do nome do app (ou **Ctrl+B**) oculta a barra lateral para dar mais espaço ao chat; o botão no topo, ou o mesmo atalho, a traz de volta. A escolha fica guardada.
+
+Avisos que não fazem parte da conversa — configurações salvas, pasta escolhida, conexão de servidores MCP — aparecem como notificação no canto da tela e somem sozinhos. No chat ficam só os eventos da tarefa, como geração interrompida, resposta cortada ou ação rejeitada.
 
 ![Fila e rascunho de demonstração, com Parar acessível sem apagar o texto](docs/img/studio-draft-stop.png)
 
 ![Resposta de demonstração cortada pela conexão, com o botão Continuar de onde parou](docs/img/studio-continuar.png)
 
-Nos modais de configurações e processos, **Esc** fecha e devolve o foco. **Tab** percorre os controles do modal. Fechar configurações com alterações pendentes informa que elas não foram salvas.
+Nos modais de configurações e processos, **Esc** fecha e devolve o foco. **Tab** percorre os controles do modal. Fechar configurações com alterações pendentes mostra uma notificação de que elas não foram salvas.
 
 A consulta do modelo tem prazo de cinco segundos. Sem metadados, o agente usa uma estimativa de contexto. **Parar** também cancela essa consulta.
 
@@ -225,7 +229,15 @@ Cada captura autoriza uma ação durante dois minutos. Depois, a ferramenta devo
 
 ### MCP, instruções e skills
 
-Em **Configurações → Ajustes → Ferramentas → Servidores MCP**, cole a configuração do servidor. São aceitos processos locais por stdio e servidores remotos por Streamable HTTP:
+Em **Configurações → Servidores MCP**, clique em **+ Adicionar** e escolha o tipo:
+
+![Aba Servidores MCP com um servidor conectado e outro desligado](docs/img/studio-mcp.png)
+
+- **Local**: um nome e o comando inteiro, como no terminal (`npx -y @modelcontextprotocol/server-filesystem C:/projetos`). Variáveis de ambiente, opcionais, vão uma por linha (`NOME=valor`).
+- **Remoto**: um nome e a URL do servidor (Streamable HTTP). Cabeçalhos, opcionais, vão um por linha (`Nome: valor`).
+- **Colar JSON**: o trecho que o README do servidor manda colar no Claude Desktop, Cursor ou Cline. Pode trazer vários servidores de uma vez.
+
+Cada servidor aparece na lista com o estado da conexão, o custo por mensagem e um interruptor para ligar e desligar sem apagar. **Editar** reabre o formulário; **Remover** tira da lista. Nada vale antes de **Salvar e Fechar**: fechar sem salvar desfaz. Quem prefere o JSON completo abre **Editar como JSON**, no fim da aba, no mesmo formato:
 
 ```json
 {
@@ -239,7 +251,7 @@ Em **Configurações → Ajustes → Ferramentas → Servidores MCP**, cole a co
 }
 ```
 
-O estado e o custo estimado das definições de ferramentas aparecem na configuração. `"disabled": true` desliga um servidor sem removê-lo; processos locais precisam ter seu comando disponível no sistema. Todos os servidores ficam dentro de um único `"mcpServers"`: com a chave repetida, a configuração é recusada, porque só a última valeria. Servidores remotos que exigem login (como o `https://mcp.higgsfield.ai/mcp`) aparecem como **precisa entrar**: o botão **Entrar** abre o navegador para você autorizar, e o Studio guarda o acesso cifrado e o renova sozinho. **Sair** apaga o login guardado. O navegador só abre quando você clica, nunca na partida. Um `"Authorization"` escrito em `"headers"` tem prioridade sobre o login. Servidor com poucas ferramentas manda as definições em cada mensagem. O de muitas (o Higgsfield tem 184, mais de 100 mil tokens) é **carregado sob demanda**: cada mensagem leva só a lista de nomes, e o agente carrega com `load_mcp_tools` as que vai usar. Elas ficam disponíveis pelo resto do chat. `"defer": false` na configuração do servidor manda tudo sempre, e `"defer": true` adia mesmo um servidor pequeno. Para limitar de vez o que o agente pode usar, escolha as ferramentas com `"tools": ["models_explore", "generate_3d", "job_status"]`. A lista mostra "6 de 184 ferramentas", o custo por mensagem, se o servidor é carregado sob demanda e aponta nomes da lista que o servidor não tem. As ferramentas MCP rodam no servidor que as oferece: com um servidor remoto, só a decisão do agente é local.
+O interruptor grava `"disabled": true`, que desliga um servidor sem removê-lo; processos locais precisam ter seu comando disponível no sistema. Todos os servidores ficam dentro de um único `"mcpServers"`: com a chave repetida, a configuração é recusada, porque só a última valeria. Servidores remotos que exigem login (como o `https://mcp.higgsfield.ai/mcp`) aparecem como **precisa entrar**: o botão **Entrar** abre o navegador para você autorizar, e o Studio guarda o acesso cifrado e o renova sozinho. **Sair** apaga o login guardado. O navegador só abre quando você clica, nunca na partida. Um `"Authorization"` escrito em `"headers"` tem prioridade sobre o login. Servidor com poucas ferramentas manda as definições em cada mensagem. O de muitas (o Higgsfield tem 184, mais de 100 mil tokens) é **carregado sob demanda**: cada mensagem leva só a lista de nomes, e o agente carrega com `load_mcp_tools` as que vai usar. Elas ficam disponíveis pelo resto do chat. `"defer": false` na configuração do servidor manda tudo sempre, e `"defer": true` adia mesmo um servidor pequeno. Para limitar de vez o que o agente pode usar, preencha **Só estas ferramentas** no formulário (ou `"tools": ["models_explore", "generate_3d", "job_status"]` no JSON). A lista mostra "6 de 184 ferramentas", o custo por mensagem, se o servidor é carregado sob demanda e aponta nomes da lista que o servidor não tem. As ferramentas MCP rodam no servidor que as oferece: com um servidor remoto, só a decisão do agente é local.
 
 Em **Instruções do agente**, acrescente regras próprias ao prompt ou importe arquivos de skills. Skills ativas são enviadas em cada requisição, com o custo estimado mostrado na lista. Substituir o prompt padrão também substitui as orientações de fábrica.
 

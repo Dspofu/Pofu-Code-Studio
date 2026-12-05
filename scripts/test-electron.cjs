@@ -187,6 +187,18 @@ async function main() {
     assert.equal(await js(`document.getElementById('user-input').value`), '/novo texto importante');
     assert.equal(completions, 0);
   });
+  await check('Novo chat não cria conversa vazia em série', async () => {
+    const total = () => js(`document.querySelectorAll('.chat-item').length`);
+    await typeSlash(''); // rascunho no campo conta como conversa em uso
+    const antes = await total(), ativo = await js(`import('./out/renderer.js').then(m => m.activeChat().id)`);
+    await js(`(() => { const b = document.querySelector('.btn-new-chat'); for (let i = 0; i < 5; i++) b.click(); })()`);
+    assert.equal(await total(), antes, 'conversa vazia já é um chat novo');
+    assert.equal(await js(`import('./out/renderer.js').then(m => m.activeChat().id)`), ativo);
+    await js(`import('./out/renderer.js').then(m => { window.__chatUsado = m.activeChat(); m.activeChat().messages = [{ role: 'user', content: 'pedido' }]; })`);
+    await js(`(() => { const b = document.querySelector('.btn-new-chat'); for (let i = 0; i < 5; i++) b.click(); })()`);
+    assert.equal(await total(), antes + 1, 'só uma conversa nova, por mais cliques que haja');
+    await js(`(() => { window.__chatUsado.messages = []; document.querySelector('[data-chat-id="${ativo}"]').click(); })()`);
+  });
   await check('comandos /: acesso sem projeto e nova conversa preservando a pasta', async () => {
     await js(`document.querySelector('.btn-new-chat').click()`);
     assert.equal(await js(`document.getElementById('user-input').disabled`), false);
@@ -223,6 +235,10 @@ async function main() {
     const barra = () => js(`(() => { const b = document.getElementById('pedido-topo-btn'); return b.hidden ? null : document.getElementById('pedido-topo-texto').textContent; })()`);
     const ids = await js(`[...document.querySelectorAll('.chat-item')].map(i => i.dataset.chatId)`);
     const resposta = 'Parágrafo da resposta longa.\\n\\n'.repeat(120);
+    if (ids.length < 2) { // "Novo chat" numa conversa vazia não cria outra: usa a atual antes
+      await js(`import('./out/renderer.js').then(m => { window.__chatUsado = m.activeChat(); m.activeChat().messages = [{ role: 'user', content: 'pedido' }]; document.querySelector('.btn-new-chat').click(); window.__chatUsado.messages = []; })`);
+      ids.push(await js(`import('./out/renderer.js').then(m => m.activeChat().id)`));
+    }
     await js(`document.querySelector('[data-chat-id="${ids.at(-1)}"]').click()`);
     await js(`import('./out/renderer.js').then(m => { m.activeChat().messages = [
       { role: 'user', content: 'PEDIDO_UM explique o projeto' }, { role: 'assistant', content: '${resposta}' },
@@ -549,8 +565,8 @@ async function main() {
     assert.match(quebrada, /^tela\n\[image: image\/png, 0 KB — not shown as text\]$/);
     const schema = await js(`import('./out/renderer.js').then(m => m.activeTools().find(t => t.function.name === 'mcp__fake__somar').function.parameters)`);
     assert.equal(schema.$schema, undefined); assert.deepEqual(schema.required, ['a', 'b']);
-    assert.match(await js(`document.getElementById('mcp-status').innerText`), /● fake — 4 ferramenta\(s\), ~\d+ tokens por mensagem/);
-    if (captures) { await js(`document.getElementById('btn-open-settings').click(); document.querySelector('[data-tab="tab-personalizacao"]').click(); document.getElementById('input-mcp').scrollIntoView()`); await capture('studio-mcp.png'); await js(`document.getElementById('btn-save-settings').click()`); }
+    assert.match(await js(`document.querySelector('#mcp-status [data-server="fake"]').innerText`), /● 4 ferramenta\(s\), ~\d+ tokens por mensagem/);
+    if (captures) { await js(`document.getElementById('btn-open-settings').click(); document.querySelector('[data-tab="tab-mcp"]').click(); document.getElementById('mcp-status').scrollIntoView()`); await capture('studio-mcp.png'); await js(`document.getElementById('btn-save-settings').click()`); }
     await salvaMcp('{ quebrado');
     assert.match(await js(`document.getElementById('settings-dirty').innerText`), /MCP: o JSON não é válido/);
     await js(`(() => { const t = document.getElementById('input-mcp'); t.value = ''; t.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('btn-save-settings').click(); })()`);

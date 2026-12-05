@@ -416,3 +416,70 @@ button.usage-meter { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   .subagent-row[data-status="running"] .subagent-status-icone .icone { animation: none; }
 }
+
+/* Barra lateral recolhível (Ctrl+B). O visibility esconde do Tab depois que a animação acaba. */
+.app-sidebar { flex-shrink: 0; overflow: hidden; transition: width .18s ease, visibility 0s; }
+body.sidebar-oculta .app-sidebar { width: 0; border-right-width: 0; visibility: hidden; transition: width .18s ease, visibility 0s linear .18s; }
+.btn-sidebar-toggle { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 30px; height: 30px; padding: 0; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--muted-2); cursor: pointer; }
+.btn-sidebar-toggle:hover { background: var(--surface-2); border-color: var(--border); color: var(--text); }
+.btn-sidebar-toggle[hidden] { display: none; }
+.studio-brand .btn-sidebar-toggle { margin-left: auto; }
+header > .btn-sidebar-toggle + .studio-heading { margin-right: auto; }
+
+/* Avisos que não são da conversa: somem sozinhos e não ocupam o histórico. */
+.toast-area { position: fixed; top: 84px; right: 20px; z-index: 10000; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: min(420px, calc(100vw - 40px)); pointer-events: none; }
+.toast { pointer-events: auto; display: flex; align-items: flex-start; gap: 10px; padding: 10px 8px 10px 14px; border: 1px solid var(--border-2); border-left: 3px solid #8bc3ff; border-radius: 10px; background: #1d2419; color: var(--text); font-size: 12.5px; line-height: 1.5; box-shadow: 0 10px 30px #0006; overflow-wrap: anywhere; animation: toast-entra .18s ease-out; }
+.toast[data-tom="ok"] { border-left-color: var(--accent-2); }
+.toast[data-tom="erro"] { border-left-color: #e58b7c; background: #2a211c; }
+.toast.saindo { opacity: 0; transform: translateY(-4px); transition: opacity .18s, transform .18s; }
+.toast-texto { flex: 1; min-width: 0; }
+.toast-fechar { flex: none; padding: 0 5px; border: 0; border-radius: 5px; background: none; color: var(--muted-2); font-size: 16px; line-height: 1.3; cursor: pointer; }
+.toast-fechar:hover { background: #ffffff10; color: var(--text); }
+@keyframes toast-entra { from { opacity: 0; transform: translateY(-6px); } }
+
+.system-log { align-self: center; display: inline-flex; align-items: center; gap: 7px; max-width: 100%; padding: 3px 12px; border-radius: 999px; background: #ffffff08; color: var(--muted-2); font-family: inherit; font-size: 11px; font-style: normal; line-height: 1.5; text-align: center; }
+.system-log::before { content: ''; flex: none; width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .7; }
+
+/* Servidores MCP: lista com interruptor, formulário por campos e o JSON como modo avançado. */
+.mcp-topo { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+.mcp-topo .cfg-hint { display: block; line-height: 1.55; }
+.mcp-topo .btn-primary { flex: none; padding: 8px 14px; }
+.mcp-topo .btn-primary[hidden] { display: none; }
+.mcp-lista { display: flex; flex-direction: column; gap: 8px; }
+.mcp-vazio { margin: 0; padding: 18px; border: 1px dashed var(--border-2); border-radius: 10px; color: var(--muted-2); font-size: 12px; line-height: 1.6; text-align: center; }
+.mcp-invalido { border-color: #633c36; color: #f2b8a9; text-align: left; }
+.mcp-card { display: flex; flex-direction: column; gap: 6px; padding: 11px 14px; border: 1px solid var(--border); border-left: 3px solid var(--border-2); border-radius: 10px; background: var(--surface-2); }
+.mcp-card[data-estado="ok"] { border-left-color: var(--accent); }
+.mcp-card[data-estado="erro"] { border-left-color: #e58b7c; }
+.mcp-card[data-estado="login"] { border-left-color: #eab859; }
+.mcp-card[data-estado="off"] .mcp-card-nome, .mcp-card[data-estado="off"] .mcp-card-alvo { opacity: .55; }
+.mcp-card-topo { display: flex; align-items: center; gap: 8px; }
+.mcp-card-nome { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
+.mcp-card-nome strong { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp-tipo { flex: none; padding: 1px 7px; border: 1px solid var(--border-2); border-radius: 999px; color: var(--muted-2); font-size: 9.5px; letter-spacing: .6px; text-transform: uppercase; }
+.mcp-card-topo .switch { margin-right: 4px; }
+.mcp-btn { flex: none; padding: 4px 10px; border: 1px solid var(--border-2); border-radius: 7px; background: transparent; color: var(--muted); font: inherit; font-size: 11px; cursor: pointer; }
+.mcp-btn:hover { background: var(--surface-3); color: var(--text); }
+.mcp-btn-perigo:hover { border-color: #8a4a42; background: #2a211c; color: #f2a49c; }
+.mcp-card-alvo { display: block; padding: 0; background: none; color: var(--muted-2); font: 11px ui-monospace, Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp-card .mcp-linha { min-height: 22px; color: var(--muted); font-size: 11.5px; }
+.mcp-card[data-estado="erro"] .mcp-estado { color: #f2a49c; }
+.mcp-card[data-estado="login"] .mcp-estado { color: #eec985; }
+.mcp-form { margin-bottom: 14px; padding: 16px; border: 1px solid #46533c; border-radius: 12px; background: #1b2317; }
+.mcp-form[hidden], .mcp-form .config-group[hidden], .mcp-tipos label[hidden], .mcp-form-erro[hidden] { display: none; }
+.mcp-form-titulo { margin-bottom: 12px; font-size: 13px; font-weight: 600; }
+.mcp-tipos { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.mcp-tipos label { flex: 1; min-width: 120px; cursor: pointer; }
+.mcp-tipos input { position: absolute; opacity: 0; pointer-events: none; }
+.mcp-tipos span { display: flex; flex-direction: column; gap: 2px; padding: 9px 12px; border: 1px solid var(--border-2); border-radius: 9px; color: var(--muted); font-size: 12.5px; }
+.mcp-tipos small { color: var(--muted-2); font-size: 10.5px; }
+.mcp-tipos input:checked + span { border-color: var(--accent); background: #2a3a1f; color: #e1f2d4; }
+.mcp-tipos input:focus-visible + span { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+.config-group label small { margin-left: 4px; color: var(--muted-2); font-weight: 400; letter-spacing: 0; text-transform: none; }
+.mcp-mini { height: 58px; min-height: 58px; }
+.mcp-form-erro { margin: 0 0 12px; padding: 8px 12px; border: 1px solid #633c36; border-left: 3px solid #e58b7c; border-radius: 8px; background: #2a211c; color: #f2b8a9; font-size: 12px; }
+.mcp-form-acoes { display: flex; justify-content: flex-end; gap: 8px; }
+.mcp-json { margin-top: 18px; }
+.mcp-json summary { margin-bottom: 8px; color: var(--muted); font-size: 12px; cursor: pointer; }
+.mcp-json textarea { width: 100%; min-height: 180px; }
+@media (prefers-reduced-motion: reduce) { .app-sidebar, body.sidebar-oculta .app-sidebar { transition: none; } }

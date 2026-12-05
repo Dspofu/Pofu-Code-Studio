@@ -310,7 +310,7 @@ async function importarSkills(fileList) {
     const skill = leSkill(arq.name, texto);
     if (!skill.content) { appendError(`${arq.name} está vazio — nada para importar.`); continue; }
     if (skill.cortada) {
-      logSystem(`A skill "${skill.name}" foi cortada em ${SKILL_MAX_CHARS} caracteres: ela vai inteira no prompt a cada mensagem, e o resto não caberia no contexto.`);
+      notifica(`A skill "${skill.name}" foi cortada em ${SKILL_MAX_CHARS} caracteres: ela vai inteira no prompt a cada mensagem, e o resto não caberia no contexto.`);
     }
     delete skill.cortada;
     // Reimportar o mesmo arquivo ATUALIZA a skill em vez de duplicar: editar o SKILL.md
@@ -1233,6 +1233,31 @@ function createChat(name) {
   return id;
 }
 
+function chatIntocado(id: string) {
+  const chat = state.chats[id];
+  if (!chat || chat.messages.length) return false;
+  const r = id === state.activeChatId
+    ? { text: el('user-input').value, attachments: pendingAttachments, queue: filaMensagens }
+    : rascunhos.get(id);
+  return !r || (!String(r.text || '').trim() && !r.attachments?.length && !r.queue?.length);
+}
+
+// Cada clique em "Novo chat" criava uma conversa vazia, e cliques seguidos enchiam a lista.
+// Conversa sem mensagem e sem rascunho já É um chat novo: fica nela, ou vai para a do
+// mesmo projeto que estiver assim.
+function abreNovoChat(): string | null {
+  if (isRunning) return null;
+  if (chatIntocado(state.activeChatId)) return state.activeChatId;
+  const path = activeChat()?.path || '';
+  const livre = Object.keys(state.chats).find(id => (state.chats[id].path || '') === path && chatIntocado(id));
+  if (livre) { switchChat(livre); return livre; }
+  const id = createChat('Novo Chat');
+  renderChatList();
+  renderActiveChat();
+  persist();
+  return id;
+}
+
 function activeChat() {
   return state.chats[state.activeChatId];
 }
@@ -1772,13 +1797,40 @@ async function regenerateFromAssistant(index) {
   runAgent();
 }
 
+// No chat fica só o que é da CONVERSA (geração parada, resposta cortada, ação rejeitada):
+// aviso de configuração, MCP ou atalho ia parar no meio do histórico e se acumulava ali.
 function logSystem(text) {
   const chatBox = el('chat-box');
   const logDiv = document.createElement('div');
   logDiv.className = 'system-log';
-  logDiv.innerText = `[SISTEMA]: ${text}`;
+  logDiv.textContent = text;
   chatBox.appendChild(logDiv);
   scrollChat();
+}
+
+type TomAviso = 'info' | 'ok' | 'erro';
+// O mesmo texto repetido (MCP reconectando a cada "Salvar") renova o aviso em vez de empilhar.
+function notifica(texto: string, tom: TomAviso = 'info') {
+  const area = el('toast-area');
+  if (!area) return;
+  const fecha = (t: HTMLElement) => { t.classList.add('saindo'); setTimeout(() => t.remove(), 180); };
+  let toast = [...area.querySelectorAll<HTMLElement>('.toast')].find(t => t.dataset.texto === texto && !t.classList.contains('saindo'));
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.className = 'toast';
+    toast.dataset.texto = texto;
+    toast.setAttribute('role', tom === 'erro' ? 'alert' : 'status');
+    const corpo = document.createElement('span'); corpo.className = 'toast-texto'; corpo.textContent = texto;
+    const x = document.createElement('button'); x.type = 'button'; x.className = 'toast-fechar'; x.title = 'Fechar'; x.setAttribute('aria-label', 'Fechar aviso'); x.textContent = '×';
+    x.addEventListener('click', () => fecha(toast));
+    toast.append(corpo, x);
+    area.appendChild(toast);
+    const visiveis = area.querySelectorAll<HTMLElement>('.toast:not(.saindo)');
+    if (visiveis.length > 4) fecha(visiveis[0]);
+  }
+  toast.dataset.tom = tom;
+  clearTimeout(Number(toast.dataset.timer));
+  toast.dataset.timer = String(setTimeout(() => fecha(toast), tom === 'erro' ? 9000 : 4500));
 }
 
 function appendToolLog(text) {
@@ -3375,34 +3427,230 @@ function carregaFerramentasMcp(chat: Chat, args) {
 }
 
 let mcpEntrando = '';
-function renderMcpStatus(conectando: string[] = []) {
+let mcpConectando: string[] = [];
+let mcpEditando: string | null = null;
+
+// A lista mostra o que está no FORMULÁRIO (ainda não salvo); o estado de conexão vem do que
+// foi salvo e sincronizado. O textarea do JSON continua sendo a fonte: o editor visual só o
+// reescreve, então colar JSON à mão e usar os botões nunca discordam.
+function mcpDoFormulario(): { servers: Record<string, any>; erro?: string } {
+  try { return { servers: parseMcpConfig(el('input-mcp')?.value) }; } catch (e) { return { servers: {}, erro: e.message }; }
+}
+
+function mcpSalvos(): Record<string, any> {
+  try { return parseMcpConfig(state.settings.mcpConfig); } catch { return {}; }
+}
+
+function gravaMcpNoFormulario(servers: Record<string, any>) {
+  const t = el('input-mcp');
+  t.value = Object.keys(servers).length ? JSON.stringify({ mcpServers: servers }, null, 2) : '';
+  t.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function partesDoComando(linha: string): string[] {
+  const partes: string[] = [];
+  let atual = '', aspas = '', aberta = false;
+  for (const c of String(linha || '').trim()) {
+    if (aspas) { if (c === aspas) aspas = ''; else atual += c; }
+    else if (c === '"' || c === "'") { aspas = c; aberta = true; }
+    else if (/\s/.test(c)) { if (atual || aberta) partes.push(atual); atual = ''; aberta = false; }
+    else atual += c;
+  }
+  if (atual || aberta) partes.push(atual);
+  return partes;
+}
+
+const parteComAspas = (p: string) => !p ? '""' : !/[\s"']/.test(p) ? p : p.includes('"') ? `'${p}'` : `"${p}"`;
+
+function linhaDoComando(cfg: any) {
+  return [cfg.command, ...(Array.isArray(cfg.args) ? cfg.args : [])].map(a => parteComAspas(String(a))).join(' ');
+}
+
+function leParesDeLinhas(texto: string, sep: string, rotulo: string): Record<string, string> {
+  const pares: Record<string, string> = {};
+  for (const bruta of String(texto || '').split(/\r?\n/)) {
+    const linha = bruta.trim();
+    if (!linha) continue;
+    const i = linha.indexOf(sep);
+    if (i <= 0) throw new Error(`${rotulo}: a linha "${linha}" precisa ser no formato ${sep === '=' ? 'NOME=valor' : 'Nome: valor'}.`);
+    pares[linha.slice(0, i).trim()] = linha.slice(i + 1).trim();
+  }
+  return pares;
+}
+
+const escreveParesEmLinhas = (obj: any, sep: string) => obj && typeof obj === 'object' ? Object.entries(obj).map(([k, v]) => `${k}${sep}${v}`).join('\n') : '';
+
+function tipoMcpEscolhido(): string {
+  return q<HTMLInputElement>('input[name="mcp-tipo"]:checked')?.value || 'local';
+}
+
+function mostraCamposMcp() {
+  const tipo = tipoMcpEscolhido();
+  for (const grupo of document.querySelectorAll<HTMLElement>('[data-mcp-campo]')) grupo.hidden = !grupo.dataset.mcpCampo.split(' ').includes(tipo);
+  el('btn-mcp-ok').textContent = tipo === 'json' ? 'Importar' : mcpEditando ? 'Aplicar' : 'Adicionar';
+}
+
+function abreFormMcp(nome: string | null) {
+  const cfg = nome ? mcpDoFormulario().servers[nome] || {} : {};
+  mcpEditando = nome;
+  el('mcp-form-titulo').textContent = nome ? `Editar "${nome}"` : 'Novo servidor';
+  el('mcp-tipo-json').hidden = !!nome;
+  const tipo = cfg.url ? 'remoto' : 'local';
+  for (const r of document.querySelectorAll<HTMLInputElement>('input[name="mcp-tipo"]')) r.checked = r.value === tipo;
+  el('mcp-nome').value = nome || '';
+  el('mcp-comando').value = cfg.command ? linhaDoComando(cfg) : '';
+  el('mcp-env').value = escreveParesEmLinhas(cfg.env, '=');
+  el('mcp-url').value = cfg.url || '';
+  el('mcp-headers').value = escreveParesEmLinhas(cfg.headers, ': ');
+  el('mcp-tools').value = Array.isArray(cfg.tools) ? cfg.tools.join(', ') : '';
+  el('mcp-colar').value = '';
+  el('mcp-form-erro').hidden = true;
+  el('mcp-form').hidden = false;
+  el('btn-mcp-add').hidden = true;
+  mostraCamposMcp();
+  el('mcp-form').scrollIntoView({ block: 'nearest' });
+  el('mcp-nome').focus();
+}
+
+function fechaFormMcp() {
+  mcpEditando = null;
+  el('mcp-form').hidden = true;
+  el('btn-mcp-add').hidden = false;
+}
+
+function aplicaFormMcp() {
+  const erro = (m: string) => { const p = el('mcp-form-erro'); p.textContent = m; p.hidden = false; };
+  const { servers, erro: invalido } = mcpDoFormulario();
+  if (invalido) return erro(`O JSON em "Editar como JSON" tem um erro; corrija antes: ${invalido.replace(/^MCP: /, '')}`);
+  const tipo = tipoMcpEscolhido();
+  if (tipo === 'json') {
+    let novos: Record<string, any>;
+    try { novos = parseMcpConfig(el('mcp-colar').value); } catch (e) { return erro(e.message.replace(/^MCP: /, '')); }
+    const nomes = Object.keys(novos);
+    if (!nomes.length) return erro('Cole o JSON do servidor.');
+    gravaMcpNoFormulario({ ...servers, ...novos });
+    fechaFormMcp();
+    notifica(nomes.length === 1 ? `Servidor "${nomes[0]}" importado. Salve para conectar.` : `${nomes.length} servidores importados. Salve para conectar.`, 'ok');
+    return;
+  }
+  const nome = el('mcp-nome').value.trim();
+  if (!nome) return erro('Dê um nome ao servidor.');
+  if (nome !== mcpEditando && servers[nome]) return erro(`Já existe um servidor chamado "${nome}".`);
+  // Começa do que já existia: campos que o formulário não mostra (defer, disabled…) ficam.
+  const cfg = { ...(mcpEditando ? servers[mcpEditando] : {}) };
+  try {
+    if (tipo === 'local') {
+      const partes = partesDoComando(el('mcp-comando').value);
+      if (!partes.length) return erro('Informe o comando que inicia o servidor.');
+      delete cfg.url; delete cfg.headers;
+      if (cfg.type && cfg.type !== 'stdio') delete cfg.type;
+      cfg.command = partes[0];
+      if (partes.length > 1) cfg.args = partes.slice(1); else delete cfg.args;
+      const env = leParesDeLinhas(el('mcp-env').value, '=', 'Variáveis de ambiente');
+      if (Object.keys(env).length) cfg.env = env; else delete cfg.env;
+    } else {
+      const url = el('mcp-url').value.trim();
+      if (!/^https?:\/\/\S+$/i.test(url)) return erro('A URL precisa começar com http:// ou https://.');
+      delete cfg.command; delete cfg.args; delete cfg.env;
+      if (cfg.type === 'stdio') delete cfg.type;
+      cfg.url = url;
+      const headers = leParesDeLinhas(el('mcp-headers').value, ':', 'Cabeçalhos');
+      if (Object.keys(headers).length) cfg.headers = headers; else delete cfg.headers;
+    }
+  } catch (e) { return erro(e.message); }
+  const ferramentas = el('mcp-tools').value.split(',').map(t => t.trim()).filter(Boolean);
+  if (ferramentas.length) cfg.tools = ferramentas; else delete cfg.tools;
+  // Renomear mantém a posição do servidor na lista.
+  const novos: Record<string, any> = {};
+  if (mcpEditando) for (const [k, v] of Object.entries(servers)) novos[k === mcpEditando ? nome : k] = k === mcpEditando ? cfg : v;
+  else Object.assign(novos, servers, { [nome]: cfg });
+  gravaMcpNoFormulario(novos);
+  fechaFormMcp();
+}
+
+function alteraServidorMcp(nome: string, muda: (servers: Record<string, any>) => void) {
+  const { servers, erro } = mcpDoFormulario();
+  if (erro) { notifica(erro, 'erro'); return; }
+  muda(servers);
+  gravaMcpNoFormulario(servers);
+}
+
+function estadoDoServidorMcp(nome: string, cfg: any, salvo: any) {
+  type Acao = { rotulo: string; titulo: string; fn: () => void; ocupado?: boolean };
+  const s = mcpEstado.find(x => x.name === nome);
+  const pendente = JSON.stringify(cfg) !== JSON.stringify(salvo);
+  if (cfg.disabled) return { tom: 'off', texto: pendente && s && s.status !== 'desligado' ? '○ desligado — salve para aplicar' : '○ desligado' };
+  if (!salvo) return { tom: 'novo', texto: '◌ novo — salve para conectar' };
+  if (pendente) return { tom: 'novo', texto: '◌ alterado — salve para aplicar' };
+  if (mcpConectando.includes(nome)) return { tom: 'novo', texto: '… conectando' };
+  if (!s) return { tom: 'novo', texto: '◌ ainda não conectado' };
+  if (s.status === 'ok') {
+    const chars = JSON.stringify(mcpFerramentas.filter(t => mcpRota.get(t.function.name)?.server === s.name)).length;
+    const tokens = Math.round(chars / charsPorToken()), qtd = s.total && s.total !== s.tools.length ? `${s.tools.length} de ${s.total} ferramenta(s)` : `${s.tools.length} ferramenta(s)`;
+    const adiado = [...mcpAdiadas.values()].some(f => f.server === s.name);
+    const custo = adiado
+      ? `carregadas sob demanda (~${Math.round(descricaoDoCarregador([...mcpAdiadas.values()].filter(f => f.server === s.name)).length / charsPorToken()).toLocaleString('pt-BR')} tokens por mensagem em vez de ~${tokens.toLocaleString('pt-BR')})`
+      : `~${tokens.toLocaleString('pt-BR')} tokens por mensagem`;
+    const alerta = (!adiado && tokens > MCP_TOKENS_ALERTA ? ' — caro: em Editar, escolha só as ferramentas que usa' : '') + (s.missing?.length ? ` · não encontradas: ${s.missing.join(', ')}` : '');
+    const acao: Acao | undefined = s.oauth ? { rotulo: 'Sair', titulo: `Apagar o login guardado de ${s.name}`, fn: () => sairMcp(s.name) } : undefined;
+    return { tom: 'ok', texto: `● ${qtd}, ${custo}${alerta}`, acao };
+  }
+  if (s.status === 'desligado') return { tom: 'off', texto: '○ desligado' };
+  if (s.status === 'login') return {
+    tom: 'login', texto: mcpEntrando === s.name ? '… aguardando o login no navegador' : '◇ precisa entrar',
+    acao: { rotulo: mcpEntrando === s.name ? 'Entrando…' : 'Entrar', titulo: `Abrir o navegador para autorizar ${s.name}`, fn: () => entrarMcp(s.name), ocupado: !!mcpEntrando } as Acao
+  };
+  return { tom: 'erro', texto: `⚠ ${String(s.error || 'falhou').split('\n')[0]}` };
+}
+
+function renderMcpStatus() {
   const box = el('mcp-status');
   if (!box) return;
-  const linha = (texto: string, acao?: { rotulo: string; titulo: string; fn: () => void; ocupado?: boolean }) => {
-    const div = document.createElement('div'); div.className = 'mcp-linha';
-    const span = document.createElement('span'); span.textContent = texto; div.appendChild(span);
-    if (acao) { const b = document.createElement('button'); b.type = 'button'; b.className = 'mcp-acao'; b.textContent = acao.rotulo; b.title = acao.titulo; b.disabled = !!acao.ocupado; b.addEventListener('click', acao.fn); div.appendChild(b); }
-    return div;
-  };
-  const linhas = conectando.map(n => linha(`… ${n} — conectando`));
-  for (const s of mcpEstado) {
-    if (conectando.includes(s.name)) continue;
-    if (s.status === 'ok') {
-      const chars = JSON.stringify(mcpFerramentas.filter(t => mcpRota.get(t.function.name)?.server === s.name)).length;
-      const tokens = Math.round(chars / charsPorToken()), qtd = s.total && s.total !== s.tools.length ? `${s.tools.length} de ${s.total} ferramenta(s)` : `${s.tools.length} ferramenta(s)`;
-      const adiado = [...mcpAdiadas.values()].some(f => f.server === s.name);
-      const custo = adiado
-        ? `carregadas sob demanda (~${Math.round(descricaoDoCarregador([...mcpAdiadas.values()].filter(f => f.server === s.name)).length / charsPorToken()).toLocaleString('pt-BR')} tokens por mensagem em vez de ~${tokens.toLocaleString('pt-BR')})`
-        : `~${tokens.toLocaleString('pt-BR')} tokens por mensagem`;
-      const alerta = (!adiado && tokens > MCP_TOKENS_ALERTA ? ' — caro: escolha só as que usa em "tools"' : '') + (s.missing?.length ? ` · não encontradas: ${s.missing.join(', ')}` : '');
-      linhas.push(linha(`● ${s.name} — ${qtd}, ${custo}${alerta}`,
-        s.oauth ? { rotulo: 'Sair', titulo: `Apagar o login guardado de ${s.name}`, fn: () => sairMcp(s.name) } : undefined));
-    } else if (s.status === 'desligado') linhas.push(linha(`○ ${s.name} — desligado`));
-    else if (s.status === 'login') linhas.push(linha(mcpEntrando === s.name ? `… ${s.name} — aguardando o login no navegador` : `◇ ${s.name} — precisa entrar`,
-      { rotulo: mcpEntrando === s.name ? 'Entrando…' : 'Entrar', titulo: `Abrir o navegador para autorizar ${s.name}`, fn: () => entrarMcp(s.name), ocupado: !!mcpEntrando }));
-    else linhas.push(linha(`⚠ ${s.name} — ${String(s.error || 'falhou').split('\n')[0]}`));
+  const { servers, erro } = mcpDoFormulario();
+  if (erro) {
+    const p = document.createElement('p'); p.className = 'mcp-vazio mcp-invalido';
+    p.textContent = `${erro.replace(/^MCP: /, '')} Corrija em "Editar como JSON".`;
+    box.replaceChildren(p);
+    return;
   }
-  box.replaceChildren(...linhas);
+  const nomes = Object.keys(servers);
+  if (!nomes.length) {
+    const p = document.createElement('p'); p.className = 'mcp-vazio';
+    p.textContent = 'Nenhum servidor ainda. Clique em Adicionar e informe o comando, a URL ou cole o JSON do README do servidor.';
+    box.replaceChildren(p);
+    return;
+  }
+  const salvos = mcpSalvos();
+  box.replaceChildren(...nomes.map(nome => {
+    const cfg = servers[nome], estado = estadoDoServidorMcp(nome, cfg, salvos[nome]);
+    const card = document.createElement('div'); card.className = 'mcp-card'; card.dataset.server = nome; card.dataset.estado = estado.tom;
+    const topo = document.createElement('div'); topo.className = 'mcp-card-topo';
+    const titulo = document.createElement('div'); titulo.className = 'mcp-card-nome';
+    const forte = document.createElement('strong'); forte.textContent = nome;
+    const tipo = document.createElement('span'); tipo.className = 'mcp-tipo'; tipo.textContent = cfg.url ? 'remoto' : 'local';
+    titulo.append(forte, tipo);
+    const chave = document.createElement('label'); chave.className = 'switch'; chave.title = cfg.disabled ? 'Ligar este servidor' : 'Desligar este servidor';
+    const caixa = document.createElement('input'); caixa.type = 'checkbox'; caixa.checked = !cfg.disabled; caixa.setAttribute('aria-label', `Ligar ${nome}`);
+    caixa.addEventListener('change', () => alteraServidorMcp(nome, s => { if (caixa.checked) delete s[nome].disabled; else s[nome].disabled = true; }));
+    const trilho = document.createElement('span'); trilho.className = 'switch-slider';
+    chave.append(caixa, trilho);
+    const editar = document.createElement('button'); editar.type = 'button'; editar.className = 'mcp-btn'; editar.textContent = 'Editar';
+    editar.addEventListener('click', () => abreFormMcp(nome));
+    const remover = document.createElement('button'); remover.type = 'button'; remover.className = 'mcp-btn mcp-btn-perigo'; remover.textContent = 'Remover';
+    remover.title = 'Tira da lista. Só vale ao salvar: fechar sem salvar desfaz.';
+    remover.addEventListener('click', () => { if (mcpEditando === nome) fechaFormMcp(); alteraServidorMcp(nome, s => { delete s[nome]; }); });
+    topo.append(titulo, chave, editar, remover);
+    const alvo = document.createElement('code'); alvo.className = 'mcp-card-alvo'; alvo.textContent = cfg.url || linhaDoComando(cfg);
+    const linha = document.createElement('div'); linha.className = 'mcp-linha';
+    const texto = document.createElement('span'); texto.className = 'mcp-estado'; texto.textContent = estado.texto;
+    linha.appendChild(texto);
+    if (estado.acao) {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'mcp-acao'; b.textContent = estado.acao.rotulo; b.title = estado.acao.titulo; b.disabled = !!estado.acao.ocupado;
+      b.addEventListener('click', estado.acao.fn); linha.appendChild(b);
+    }
+    card.append(topo, alvo, linha);
+    return card;
+  }));
 }
 
 async function entrarMcp(nome: string) {
@@ -3411,9 +3659,9 @@ async function entrarMcp(nome: string) {
   try {
     const r = await window.electronAPI.mcpLogin(nome);
     mcpEntrando = ''; aplicaEstadoMcp(r.estado);
-    if (!r.success) logSystem(`MCP: o login em "${nome}" não foi concluído — ${String(r.error || 'erro desconhecido').split('\n')[0]}`);
-    else logSystem(`MCP: login em "${nome}" concluído.`);
-  } catch (e) { mcpEntrando = ''; renderMcpStatus(); logSystem(`MCP: o login em "${nome}" falhou — ${e.message}`); }
+    if (!r.success) notifica(`MCP: o login em "${nome}" não foi concluído — ${String(r.error || 'erro desconhecido').split('\n')[0]}`, 'erro');
+    else notifica(`MCP: login em "${nome}" concluído.`, 'ok');
+  } catch (e) { mcpEntrando = ''; renderMcpStatus(); notifica(`MCP: o login em "${nome}" falhou — ${e.message}`, 'erro'); }
 }
 
 async function sairMcp(nome: string) {
@@ -3423,14 +3671,15 @@ async function sairMcp(nome: string) {
 
 async function sincronizaMcp() {
   let servers = {};
-  try { servers = parseMcpConfig(state.settings.mcpConfig); } catch (e) { logSystem(e.message); return; }
+  try { servers = parseMcpConfig(state.settings.mcpConfig); } catch (e) { notifica(e.message, 'erro'); return; }
   const nomes = Object.keys(servers);
   mcpDeferCfg = Object.fromEntries(nomes.map(n => [n, typeof servers[n].defer === 'boolean' ? servers[n].defer : undefined]));
   if (!nomes.length && !mcpEstado.length) return;
-  renderMcpStatus(nomes.filter(n => !servers[n].disabled && !mcpEstado.some(s => s.name === n && s.status === 'ok')));
-  aplicaEstadoMcp(await window.electronAPI.mcpSync(servers));
-  for (const s of mcpEstado) if (s.status === 'erro') logSystem(`MCP: o servidor "${s.name}" não conectou — ${String(s.error || '').split('\n')[0]}`);
-  else if (s.status === 'login') logSystem(`MCP: o servidor "${s.name}" pede login. Em Configurações → Ajustes → Servidores MCP, clique em Entrar.`);
+  mcpConectando = nomes.filter(n => !servers[n].disabled && !mcpEstado.some(s => s.name === n && s.status === 'ok'));
+  renderMcpStatus();
+  try { aplicaEstadoMcp(await window.electronAPI.mcpSync(servers)); } finally { mcpConectando = []; renderMcpStatus(); }
+  for (const s of mcpEstado) if (s.status === 'erro') notifica(`MCP: o servidor "${s.name}" não conectou — ${String(s.error || '').split('\n')[0]}`, 'erro');
+  else if (s.status === 'login') notifica(`MCP: o servidor "${s.name}" pede login. Em Configurações → Servidores MCP, clique em Entrar.`);
 }
 
 // Monta a lista de ferramentas disponíveis conforme as configurações
@@ -4049,7 +4298,7 @@ async function runAgent() {
       const key = `${state.settings.apiUrl}::${state.settings.model}`;
       if (!known && !stopRequested && contextoEstimadoAvisado !== key) {
         contextoEstimadoAvisado = key;
-        logSystem('O servidor não informou o contexto. Vou usar uma estimativa para iniciar.');
+        notifica('O servidor não informou o contexto. Vou usar uma estimativa para iniciar.');
       }
     } else void refreshModelContext(preparation.signal);
     if (!stopRequested) {
@@ -4068,7 +4317,7 @@ async function runAgent() {
       await persist();
       await refreshProcesses();
       const running = processList.filter(p => p.status === 'running').length;
-      if (running > 0) logSystem(`${running} processo(s) em segundo plano. Consulte o painel no topo.`);
+      if (running > 0) notifica(`${running} processo(s) em segundo plano. Consulte o painel no topo.`);
     } finally {
       isRunning = false;
       updateInputState();
@@ -5198,7 +5447,7 @@ function toApiMessages(messages) {
   // fica no indicador de contexto do cabeçalho, que não polui a conversa.
   if (compactados.size > 0 && !avisouPoda) {
     avisouPoda = true;
-    logSystem('Contexto quase cheio: resultados antigos de ferramenta passaram a ser enviados encurtados ao modelo (continuam completos aqui). Use o botão de compactar, ao lado do clipe de anexo, para liberar espaço de vez.');
+    notifica('Contexto quase cheio: resultados antigos de ferramenta passaram a ser enviados encurtados ao modelo (continuam completos aqui). Use o botão de compactar, ao lado do clipe de anexo, para liberar espaço de vez.');
   }
   ultimaPoda = compactados.size;
   return messages.map((m, i) => {
@@ -5416,7 +5665,7 @@ async function addMentionAttachment(relPath) {
     res = null;
   }
   if (!res || !res.success) {
-    if (activeChat() === chat) logSystem(`Não consegui ler o arquivo mencionado: ${relPath}${res && res.error ? ` — ${res.error}` : ''}`);
+    if (activeChat() === chat) notifica(`Não consegui ler o arquivo mencionado: ${relPath}${res && res.error ? ` — ${res.error}` : ''}`);
     return;
   }
   const content = res.content || '';
@@ -5615,7 +5864,7 @@ function trackUsage(usage, preserveContext = false, providerOverride = null) {
   renderUsage();
   const provider = providerOverride || state.settings.providers?.find(p => p.id === state.settings.activeProviderId);
   if (provider) void window.electronAPI.recordUsage(providerOverride || { ...provider, apiUrl: state.settings.apiUrl, apiKey: state.settings.apiKey, model: state.settings.model }, usage)
-    .then(result => { if (!result.success) logSystem(result.error); else { refreshActiveConsumption(); } }).catch(() => logSystem('Não foi possível salvar o consumo local.'));
+    .then(result => { if (!result.success) notifica(result.error, 'erro'); else { refreshActiveConsumption(); } }).catch(() => notifica('Não foi possível salvar o consumo local.'));
 }
 
 let consumptionRequest = 0;
@@ -5820,7 +6069,7 @@ function resetProviderCapabilities() {
 }
 
 async function switchProvider(id: string) {
-  if (isRunning) { renderActiveProvider(); logSystem('Pare a geração antes de trocar de provedor.'); return; }
+  if (isRunning) { renderActiveProvider(); notifica('Pare a geração antes de trocar de provedor.'); return; }
   rememberProvider(state.settings); activateProvider(state.settings, id);
   resetProviderCapabilities(); renderActiveProvider(); applySettingsToForm();
   updateInputState();
@@ -5968,6 +6217,7 @@ function applySettingsToForm() {
   el('check-hide-console').checked = s.hideCommandConsole !== false;
   el('input-custom-prompt').value = s.customPrompt || '';
   el('input-mcp').value = s.mcpConfig || '';
+  fechaFormMcp();
   renderMcpStatus();
   el('check-prompt-replace').checked = s.promptMode === 'replace';
   renderSkillList();
@@ -6097,7 +6347,7 @@ function defineWorkspace(caminho) {
   mentionFiles = []; mentionFilesFor = null;
   registraPastaRecente(caminho);
   mostraCaminhoAtivo(caminho);
-  logSystem(`Pasta segura definida para: ${caminho}`);
+  notifica(`Pasta segura definida para: ${caminho}`);
   updateInputState();
   persist();
 }
@@ -6175,14 +6425,13 @@ function abreMenuPastas() {
 async function executeSlashCommand(command, args) {
   if (command.action === 'prompt') return command.prompt + args;
   if (isRunning && ['novo', 'projeto', 'compactar'].includes(command.name)) {
-    logSystem('Aguarde o fim da geração ou use /parar antes desse comando.');
+    notifica('Aguarde o fim da geração ou use /parar antes desse comando.');
     return false;
   }
   switch (command.name) {
     case 'novo': {
       el('user-input').value = '';
-      const id = createChat('Novo Chat');
-      switchChat(id);
+      abreNovoChat();
       break;
     }
     case 'projeto': el('btn-select-folder').click(); break;
@@ -6197,7 +6446,7 @@ async function executeSlashCommand(command, args) {
     case 'processos': openProcessesModal(); break;
     case 'parar':
       if (isRunning) stopAgent();
-      else logSystem('Nenhuma geração em andamento.');
+      else notifica('Nenhuma geração em andamento.');
       break;
   }
   return true;
@@ -6265,7 +6514,7 @@ function wireEvents() {
     if (slash.submit()) return;
     const prompt = inputEl.value.trim();
     if ((prompt || pendingAttachments.length) && !activeChat()?.path) {
-      logSystem('Selecione um projeto com /projeto antes de enviar uma mensagem.');
+      notifica('Selecione um projeto com /projeto antes de enviar uma mensagem.');
       return;
     }
     if ((prompt || pendingAttachments.length) && !state.settings.model) {
@@ -6308,7 +6557,7 @@ function wireEvents() {
   });
 
   q<HTMLButtonElement>('#btn-slash').addEventListener('click', () => {
-    if (inputEl.value.trim()) { logSystem('Digite / em um campo vazio para abrir os comandos. Seu rascunho foi mantido.'); return; }
+    if (inputEl.value.trim()) { notifica('Digite / em um campo vazio para abrir os comandos. Seu rascunho foi mantido.'); return; }
     inputEl.value = '/'; inputEl.focus(); inputEl.dispatchEvent(new Event('input'));
   });
 
@@ -6364,12 +6613,22 @@ function wireEvents() {
 
   // Novo chat
   q('.btn-new-chat').addEventListener('click', () => {
-    if (isRunning) return;
-    createChat('Novo Chat');
-    renderChatList();
-    renderActiveChat();
-    persist();
-    inputEl.focus();
+    if (abreNovoChat()) inputEl.focus();
+  });
+
+  const ocultaSidebar = (oculta: boolean) => {
+    document.body.classList.toggle('sidebar-oculta', oculta);
+    el('btn-sidebar-show').hidden = !oculta;
+    try { localStorage.setItem('pofu.sidebarOculta', oculta ? '1' : '0'); } catch { /* armazenamento indisponível */ }
+  };
+  ocultaSidebar((() => { try { return localStorage.getItem('pofu.sidebarOculta') === '1'; } catch { return false; } })());
+  el('btn-sidebar-hide').addEventListener('click', () => { ocultaSidebar(true); el('btn-sidebar-show').focus(); });
+  el('btn-sidebar-show').addEventListener('click', () => { ocultaSidebar(false); el('btn-sidebar-hide').focus(); });
+  document.addEventListener('keydown', (e: KeyboardEvent) => {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b' && !document.querySelector('.modal-overlay.active, .modal.active')) {
+      e.preventDefault();
+      ocultaSidebar(!document.body.classList.contains('sidebar-oculta'));
+    }
   });
 
   // Abas do modal
@@ -6397,11 +6656,19 @@ function wireEvents() {
   });
   modal.addEventListener('input', atualizaEstadoSalvamento);
   modal.addEventListener('change', atualizaEstadoSalvamento);
+  el('input-mcp').addEventListener('input', () => renderMcpStatus());
+  el('btn-mcp-add').addEventListener('click', () => abreFormMcp(null));
+  el('btn-mcp-cancelar').addEventListener('click', fechaFormMcp);
+  el('btn-mcp-ok').addEventListener('click', aplicaFormMcp);
+  for (const r of document.querySelectorAll('input[name="mcp-tipo"]')) r.addEventListener('change', () => { el('mcp-form-erro').hidden = true; mostraCamposMcp(); });
+  el('mcp-form').addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT' && (e.target as HTMLInputElement).type !== 'radio') { e.preventDefault(); aplicaFormMcp(); }
+  });
   const closeModal = () => {
     const selo = el('settings-dirty');
     // Sair com campo pendente é silencioso demais: o formulário some com o que foi digitado
     // e nada na tela principal diria que a chave nova não chegou a valer.
-    if (selo && !selo.hidden) logSystem('Configurações fechadas sem salvar — o que estava no formulário não foi gravado.');
+    if (selo && !selo.hidden) notifica('Configurações fechadas sem salvar — o que estava no formulário não foi gravado.');
     closeDialog('settings-modal');
   };
   el('btn-close-modal').addEventListener('click', closeModal);
@@ -6410,11 +6677,17 @@ function wireEvents() {
   // Esperar o persist antes de fechar mantém o selo honesto: fechar antes da gravação
   // faria o closeModal avisar "sem salvar" logo depois de o usuário ter salvado.
   el('btn-save-settings').addEventListener('click', async () => {
+    // Servidor preenchido e não aplicado: quem clica em Salvar espera que ele entre.
+    if (!el('mcp-form').hidden) {
+      const preenchido = ['mcp-nome', 'mcp-comando', 'mcp-url', 'mcp-colar'].some(id => el(id).value.trim());
+      if (preenchido) aplicaFormMcp(); else fechaFormMcp();
+      if (!el('mcp-form').hidden) { el('settings-dirty').hidden = false; el('settings-dirty').innerText = 'Corrija o servidor MCP antes de salvar.'; return; }
+    }
     try { readSettingsFromForm(); } catch (e) { el('settings-dirty').hidden = false; el('settings-dirty').innerText = e.message; return; }
     await persist();
     closeModal();
     await refreshModelContext();
-    logSystem('Configurações salvas.');
+    notifica('Configurações salvas.', 'ok');
     void sincronizaMcp(); // um servidor via npx leva segundos para subir: não prende o modal
   });
 
@@ -6772,11 +7045,11 @@ async function executeRemoteCommand(c: any) {
       if (!activeChat().path || !state.settings.model) throw new Error('Escolha o projeto e o modelo no Studio.');
       { const attachments: Attachment[] = []; if (c.images?.length) { if (!Array.isArray(c.images) || c.images.length > 3 || !visionEnabled() || c.images.reduce((bytes, image) => bytes + String(image?.dataUrl || '').length, 0) > 2000000) throw new Error('Selecione um modelo com visão ou reduza as imagens.'); for (const image of c.images) { if (typeof image?.dataUrl !== 'string' || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image.dataUrl)) throw new Error('Imagem inválida.'); const saved = await window.electronAPI.saveAttachmentImage(await emPngOuJpeg(image.dataUrl), String(image.name || 'imagem').slice(0, 100)); if (!saved?.success) throw new Error('Não foi possível salvar a imagem no Studio.'); guardaNoCacheDeImagens(saved.path, saved.dataUrl); attachments.push({ name: String(image.name || 'imagem').slice(0, 100), content: '', binary: true, imagemPath: saved.path, thumb: typeof image.thumb === 'string' && image.thumb.length <= 16000 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image.thumb) ? image.thumb : undefined }); } }
         if (isRunning) { if (filaMensagens.length >= 20) throw new Error('Aguarde as mensagens na fila.'); enfileiraMensagem(c.text, attachments); }
-        else void submitUserMessage(c.text, attachments).catch(e => logSystem(String(e.message || 'Falha ao enviar mensagem remota.'))); }
+        else void submitUserMessage(c.text, attachments).catch(e => notifica(String(e.message || 'Falha ao enviar mensagem remota.'), 'erro')); }
       break;
     case 'stop': stopAgent(); break;
     case 'select-chat': chat(); switchChat(c.chatId); break;
-    case 'new-chat': { const path = activeChat()?.path || ''; createChat('Novo chat'); activeChat().path = path; renderChatList(); renderActiveChat(); await persist(); break; }
+    case 'new-chat': abreNovoChat(); await persist(); break;
     case 'delete-chat': chat(); deleteChat(c.chatId); break;
     case 'rename-chat': chat().name = String(c.name).slice(0, 200); renderChatList(); renderActiveChat(); await persist(); break;
     case 'duplicate-chat': { const original = chat(), copy = structuredClone(original), id = createChat(original.name + ' (cópia)'); copy.id = id; copy.name = original.name + ' (cópia)'; state.chats[id] = copy; switchChat(id); await renderActiveChat(); await persist(); break; }
@@ -6876,7 +7149,7 @@ async function initRemoteControl() {
   window.electronAPI.onRemoteCommand(c => { commands = commands.then(async () => {
     let ok = false;
     try { if (!remoteEnabled || c.expiresAt < Date.now()) throw new Error('Comando expirado.'); await executeRemoteCommand(c); ok = true; }
-    catch (e) { logSystem(`Controle remoto: ${e.message || 'comando não executado'}`); }
+    catch (e) { notifica(`Controle remoto: ${e.message || 'comando não executado'}`, 'erro'); }
     finally { window.electronAPI.remoteResult(c.id, ok); if (remoteEnabled) window.electronAPI.remotePublish(studioRemoteSnapshot()); }
   }); });
   el('btn-remote-pair').addEventListener('click', async () => {

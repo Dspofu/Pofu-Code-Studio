@@ -105,7 +105,7 @@ async function main() {
     assert.ok(requests[0].time - start >= 4800, 'a consulta deve aguardar o prazo real de cinco segundos');
     assert.ok(requests[0].time - start < 7000, 'metadados presos não podem impedir o envio');
     assert.equal(await js("document.querySelector('#typing-indicator')===null"), true);
-    assert.equal(await js("document.getElementById('chat-box').textContent.includes('usar uma estimativa')"), true);
+    assert.equal(await js("document.getElementById('toast-area').textContent.includes('usar uma estimativa')"), true);
     assert.equal(await js("document.getElementById('info-model-status').textContent.includes('passou de 5s')"), true);
   });
   await check('Parar durante a descoberta cancela a espera sem enviar o prompt', async () => {

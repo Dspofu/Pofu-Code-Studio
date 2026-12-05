@@ -165,7 +165,7 @@ async function main() {
     await capture('studio-settings-keyboard'); await key('Escape');
     assert.equal(await js("document.getElementById('settings-modal').classList.contains('active')"), false);
     assert.equal(await js('document.activeElement.id'), 'btn-open-settings');
-    assert.equal(await js("document.getElementById('chat-box').textContent.includes('sem salvar')"), true);
+    assert.equal(await js("document.getElementById('toast-area').textContent.includes('sem salvar') && !document.getElementById('chat-box').textContent.includes('sem salvar')"), true);
     assert.equal((await snapshot()).providerId, 'ready');
     await js("document.getElementById('btn-processes').focus();document.getElementById('btn-processes').click()");
     assert.equal(await js('document.activeElement.id'), 'btn-close-processes');
@@ -265,11 +265,11 @@ async function main() {
     const salvarMcp = async texto => { await js("document.getElementById('btn-open-settings').click()"); await js("(() => { const i=document.getElementById('input-mcp'); i.value=" + JSON.stringify(texto) + "; i.dispatchEvent(new Event('input',{bubbles:true})); document.getElementById('btn-save-settings').click(); })()"); await until("!document.getElementById('settings-modal').classList.contains('active')"); };
     try {
       await salvarMcp(JSON.stringify({ mcpServers: { oauth: { type: 'http', url: falso.url } } }));
-      await until("document.getElementById('mcp-status').textContent.includes('oauth — precisa entrar')", 10000);
+      await until("document.querySelector('#mcp-status [data-server=oauth]')?.textContent.includes('◇ precisa entrar')", 10000);
       assert.equal(abertosNoNavegador.length, 0, 'sincronizar não abre o navegador sozinho');
       await js("document.getElementById('btn-open-settings').click()");
       await js("[...document.querySelectorAll('#mcp-status .mcp-acao')].find(b=>b.textContent==='Entrar').click()");
-      await until("document.getElementById('mcp-status').textContent.includes('oauth — 1 ferramenta(s)')", 15000);
+      await until("document.querySelector('#mcp-status [data-server=oauth]')?.textContent.includes('● 1 ferramenta(s)')", 15000);
       assert.equal(abertosNoNavegador.length, 1); assert.match(abertosNoNavegador[0], /code_challenge_method=S256/);
       assert.ok(await js("[...document.querySelectorAll('#mcp-status .mcp-acao')].some(b=>b.textContent==='Sair')"));
       assert.ok((await js("import('./out/renderer.js').then(m=>m.activeTools().map(t=>t.function.name))")).includes('mcp__oauth__gerar_video'));
@@ -277,7 +277,7 @@ async function main() {
       assert.doesNotMatch(gravado, /acesso-|renova-/, 'tokens só cifrados pelo safeStorage');
       await js("document.getElementById('mcp-status').scrollIntoView({block:'center'})"); await capture('mcp-oauth', true);
       await js("[...document.querySelectorAll('#mcp-status .mcp-acao')].find(b=>b.textContent==='Sair').click()");
-      await until("document.getElementById('mcp-status').textContent.includes('oauth — precisa entrar')", 10000);
+      await until("document.querySelector('#mcp-status [data-server=oauth]')?.textContent.includes('◇ precisa entrar')", 10000);
       await js("document.getElementById('btn-close-modal').click()");
     } finally {
       await salvarMcp('');

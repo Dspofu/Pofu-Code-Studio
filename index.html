@@ -2241,7 +2241,6 @@
     .prompt-textarea:focus { border-color: var(--accent-2, #a5d676); }
     /* JSON se lê em fonte monoespaçada; o estado vem logo abaixo, uma linha por servidor. */
     .mcp-textarea { font-family: ui-monospace, Consolas, monospace; font-size: 0.76rem; }
-    .mcp-status { margin-top: 6px; font-size: 0.74rem; line-height: 1.5; white-space: pre-line; color: var(--text-2, var(--text)); }
 
     /* Rodapé do menu: diz se a lista de níveis foi confirmada pelo servidor. */
     .think-menu-nota {
@@ -2396,11 +2395,12 @@
 </head>
 <body>
 
+  <div id="toast-area" class="toast-area" aria-live="polite"></div>
   <div class="app-container">
     
-    <div class="app-sidebar">
+    <div class="app-sidebar" id="app-sidebar">
       <div class="sidebar-header">
-        <div class="studio-brand"><img src="assets/icon.png" alt="Ícone Pofu"><div><strong>Pofu Code</strong><span>Studio</span></div></div>
+        <div class="studio-brand"><img src="assets/icon.png" alt="Ícone Pofu"><div><strong>Pofu Code</strong><span>Studio</span></div><button id="btn-sidebar-hide" class="btn-sidebar-toggle" type="button" title="Ocultar conversas (Ctrl+B)" aria-label="Ocultar barra lateral"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg></button></div>
         <button class="btn-new-chat">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           Novo Chat
@@ -2442,6 +2442,7 @@
 
     <div class="main-content">
       <header>
+        <button id="btn-sidebar-show" class="btn-sidebar-toggle" type="button" title="Mostrar conversas (Ctrl+B)" aria-label="Mostrar barra lateral" hidden><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg></button>
         <div class="studio-heading"><small>Espaço de trabalho</small><h2 id="active-chat-title">Chat Inicial</h2></div>
         <div class="header-actions">
           <button id="btn-processes" class="btn-icon proc-header-btn" title="Processos em execução">
@@ -2567,6 +2568,7 @@
           <button class="nav-tab-btn active" data-tab="tab-geral">Visão geral</button>
           <button class="nav-tab-btn" data-tab="tab-remoto">Controle remoto</button>
           <button class="nav-tab-btn" data-tab="tab-personalizacao">Ajustes</button>
+          <button class="nav-tab-btn" data-tab="tab-mcp">Servidores MCP</button>
         </div>
 
         <div class="modal-body">
@@ -2639,6 +2641,67 @@
               <p id="remote-status" class="cfg-hint" role="status" aria-live="polite">Não conectado.</p>
             </div>
           </div>
+          <div id="tab-mcp" class="tab-panel">
+            <div class="cfg-section">
+              <div class="mcp-topo">
+                <div>
+                  <div class="cfg-section-title">Servidores MCP</div>
+                  <span class="cfg-hint">Dão ferramentas extras ao agente: banco de dados, navegador, GitHub… Cada servidor ligado custa tokens em toda mensagem, então ligue só os que usa. As mudanças valem em Salvar e Fechar.</span>
+                </div>
+                <button id="btn-mcp-add" type="button" class="btn-primary">+ Adicionar</button>
+              </div>
+
+              <div id="mcp-form" class="mcp-form" hidden>
+                <div class="mcp-form-titulo" id="mcp-form-titulo">Novo servidor</div>
+                <div class="mcp-tipos" role="radiogroup" aria-label="Tipo de servidor">
+                  <label><input type="radio" name="mcp-tipo" value="local" checked><span>Local <small>comando</small></span></label>
+                  <label><input type="radio" name="mcp-tipo" value="remoto"><span>Remoto <small>URL</small></span></label>
+                  <label id="mcp-tipo-json"><input type="radio" name="mcp-tipo" value="json"><span>Colar JSON <small>do README</small></span></label>
+                </div>
+                <div class="config-group" data-mcp-campo="local remoto"><label for="mcp-nome">Nome</label><input id="mcp-nome" type="text" placeholder="Ex.: arquivos, github, banco" spellcheck="false"></div>
+                <div class="config-group" data-mcp-campo="local">
+                  <label for="mcp-comando">Comando</label>
+                  <input id="mcp-comando" type="text" spellcheck="false" placeholder="npx -y @modelcontextprotocol/server-filesystem C:/projetos">
+                  <span class="cfg-hint">A linha inteira, como no terminal. Caminho com espaço vai entre aspas.</span>
+                </div>
+                <div class="config-group" data-mcp-campo="local">
+                  <label for="mcp-env">Variáveis de ambiente <small>opcional</small></label>
+                  <textarea id="mcp-env" class="prompt-textarea mcp-textarea mcp-mini" spellcheck="false" placeholder="GITHUB_TOKEN=ghp_..."></textarea>
+                  <span class="cfg-hint">Uma por linha: <code>NOME=valor</code>.</span>
+                </div>
+                <div class="config-group" data-mcp-campo="remoto"><label for="mcp-url">URL</label><input id="mcp-url" type="url" spellcheck="false" placeholder="https://exemplo.com/mcp"></div>
+                <div class="config-group" data-mcp-campo="remoto">
+                  <label for="mcp-headers">Cabeçalhos <small>opcional</small></label>
+                  <textarea id="mcp-headers" class="prompt-textarea mcp-textarea mcp-mini" spellcheck="false" placeholder="Authorization: Bearer ..."></textarea>
+                  <span class="cfg-hint">Um por linha: <code>Nome: valor</code>. Servidor com login não precisa: depois de salvar, aparece o botão Entrar.</span>
+                </div>
+                <div class="config-group" data-mcp-campo="local remoto">
+                  <label for="mcp-tools">Só estas ferramentas <small>opcional</small></label>
+                  <input id="mcp-tools" type="text" spellcheck="false" placeholder="read_file, list_directory">
+                  <span class="cfg-hint">Separadas por vírgula. Vazio usa todas; menos ferramentas, menos tokens por mensagem.</span>
+                </div>
+                <div class="config-group" data-mcp-campo="json">
+                  <label for="mcp-colar">JSON do servidor</label>
+                  <textarea id="mcp-colar" class="prompt-textarea mcp-textarea" spellcheck="false" placeholder='{ "mcpServers": { "arquivos": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:/projetos"] } } }'></textarea>
+                  <span class="cfg-hint">O trecho que o README do servidor manda colar no Claude Desktop, Cursor ou Cline. Pode trazer vários; um com o mesmo nome de outro já existente o substitui.</span>
+                </div>
+                <p id="mcp-form-erro" class="mcp-form-erro" role="alert" hidden></p>
+                <div class="mcp-form-acoes">
+                  <button type="button" id="btn-mcp-cancelar" class="btn-secondary">Cancelar</button>
+                  <button type="button" id="btn-mcp-ok" class="btn-primary">Adicionar</button>
+                </div>
+              </div>
+
+              <div id="mcp-status" class="mcp-lista"></div>
+
+              <details class="mcp-json">
+                <summary>Editar como JSON</summary>
+                <textarea id="input-mcp" class="prompt-textarea mcp-textarea" spellcheck="false" placeholder='{ "mcpServers": { "arquivos": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:/projetos"] } } }'></textarea>
+                <span class="cfg-hint">Formato do Claude Desktop. Local: <code>command</code>, <code>args</code> e <code>env</code>. Remoto: <code>url</code> e <code>headers</code>. Também aceita <code>tools</code>, <code>disabled</code> e <code>defer</code>.</span>
+              </details>
+            </div>
+          </div>
+
           <div id="tab-personalizacao" class="tab-panel">
             <div class="cfg-section">
               <div class="cfg-section-title">Conexão</div>
@@ -2769,12 +2832,6 @@
                   <span class="cfg-hint">Impede que uma janela de terminal apareça na tela a cada <code>execute_command</code>. Desligue apenas para acompanhar ao vivo o que o agente está rodando — no Windows a janela do console volta a abrir a cada comando.</span>
                 </div>
                 <label class="switch"><input type="checkbox" id="check-hide-console"><span class="switch-slider"></span></label>
-              </div>
-              <div class="config-group">
-                <label for="input-mcp">Servidores MCP</label>
-                <textarea id="input-mcp" class="prompt-textarea mcp-textarea" spellcheck="false" placeholder='{ "mcpServers": { "arquivos": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:/projetos"] } } }'></textarea>
-                <span class="cfg-hint">Use o JSON do servidor no formato Claude Desktop. Local: <code>command</code>, <code>args</code> e <code>env</code>. Remoto: <code>url</code> e <code>headers</code>. Ative só os servidores que usa.</span>
-                <div id="mcp-status" class="mcp-status"></div>
               </div>
               <div class="config-group">
                 <label for="input-cmdtimeout">Timeout de comando (segundos)</label>
