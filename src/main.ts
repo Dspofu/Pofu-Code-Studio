@@ -39,10 +39,17 @@ const isWindows = process.platform === 'win32';
 
 let mainWindow;
 const COMPUTER_STOP_SHORTCUT = 'CommandOrControl+Alt+Escape';
+// No Windows o Chromium devolve a letra da unidade em maiúscula (file:///F:/…), e o __dirname
+// vem com a caixa de quem abriu o app: iniciado de "f:\", a comparação exata recusava o próprio
+// index.html e o app abria sem as configurações e os chats salvos. O sistema de arquivos de lá
+// não diferencia caixa, então a comparação também não.
+function mesmaPagina(a: string, b: string) {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
 function mainSender(event) {
   return !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents
     && event.senderFrame === mainWindow.webContents.mainFrame
-    && event.senderFrame.url.split('#')[0] === pathToFileURL(join(__dirname, '..', 'index.html')).href;
+    && mesmaPagina(event.senderFrame.url.split('#')[0], pathToFileURL(join(__dirname, '..', 'index.html')).href);
 }
 function setComputerPermission(enabled: boolean) {
   getDesktopComputer().setEnabled(enabled);
