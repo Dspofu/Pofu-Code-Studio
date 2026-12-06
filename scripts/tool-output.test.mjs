@@ -61,6 +61,15 @@ test('listagem: pastas primeiro, tamanho legível, filtro por glob', () => {
   assert.equal(formatListing([]), '(empty folder)');
 });
 
+test('listagem marca o arquivo maior que a janela de leitura e diz qual ferramenta usar', () => {
+  const e = [{ name: 'big.txt', isDirectory: false, size: 5 * 1024 * 1024 }, { name: 'a.md', isDirectory: false, size: 10 }];
+  const out = formatListing(e, undefined, { readChars: 8000 });
+  assert.match(out, /^big\.txt {2}5\.0 MB {2}\(large\)$/m);
+  assert.match(out, /^a\.md {2}10 B$/m);
+  assert.match(out, /read_file with query/);
+  assert.doesNotMatch(formatListing(e.slice(1), undefined, { readChars: 8000 }), /large/);
+});
+
 test('árvore agrupa por pasta com caminho completo e filtra', () => {
   const files = ['README.md', 'src/main.ts', 'src/ui/button.tsx', 'src/renderer.ts'];
   assert.equal(formatTree(files), '4 files in 3 folders:\n./\n  README.md\nsrc/\n  main.ts\n  renderer.ts\nsrc/ui/\n  button.tsx');

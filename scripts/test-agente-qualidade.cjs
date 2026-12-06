@@ -118,7 +118,9 @@ function preparaWorkspace() {
 function rodaTestes(arquivos, cwd = workspace) {
   const r = spawnSync(process.platform === 'win32' ? 'node.exe' : 'node', ['--test', ...arquivos], { cwd, encoding: 'utf8', timeout: 60000, env: { ...process.env, ELECTRON_RUN_AS_NODE: '' } });
   const saida = (r.stdout || '') + (r.stderr || '');
-  const n = k => Number((saida.match(new RegExp(`^ℹ ${k} (\\d+)`, 'm')) || [])[1] || 0);
+  // Com a saída num pipe o Node 22 usa o repórter TAP ("# pass 6"), não o spec ("ℹ pass 6"):
+  // casando só o segundo, todo teste oculto contava 0 mesmo passando.
+  const n = k => Number((saida.match(new RegExp(`^(?:ℹ|#) ${k} (\\d+)`, 'm')) || [])[1] || 0);
   return { ok: r.status === 0, pass: n('pass'), fail: n('fail'), saida };
 }
 

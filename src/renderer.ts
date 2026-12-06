@@ -4032,7 +4032,7 @@ async function runTool(name, args, workspace, toolCallId = '', execution?: ToolE
       const entradas = await window.electronAPI.listFiles(dir);
       // Pasta que não existe volta como { success: false, error }, e não como lista.
       if (!Array.isArray(entradas)) return JSON.stringify({ error: entradas?.error || `Could not list ${args.subpath || '.'}.`, hint: 'Check the path with list_files on the parent folder.' });
-      return encodeToolResult(formatListing(entradas, args.pattern));
+      return encodeToolResult(formatListing(entradas, args.pattern, { readChars: toolBudget() }));
     }
     if (name === 'read_file') {
       const budget = toolBudget();

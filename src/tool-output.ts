@@ -133,13 +133,20 @@ export function fmtBytes(n: number) {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-export function formatListing(entries: Array<{ name: string; isDirectory: boolean; size?: number }>, pattern?: string) {
+// Arquivo maior que uma janela do read_file sai marcado, com a ferramenta certa ao lado. A regra
+// no prompt não segurou: com um arquivo de 5 MiB o Qwen listou a pasta e foi para `ls -la` no
+// terminal (test:api, metade das execuções). A dica no RESULTADO aparece na hora da escolha.
+export function formatListing(entries: Array<{ name: string; isDirectory: boolean; size?: number }>, pattern?: string, opts: { readChars?: number } = {}) {
   const re = pattern ? globToRegex(pattern) : null;
   const itens = (entries || []).filter(e => e.isDirectory || !re || re.test(e.name));
   if (!itens.length) return pattern ? `No entries match ${JSON.stringify(pattern)}.` : '(empty folder)';
+  const grande = (e: { size?: number }) => !!opts.readChars && e.size != null && e.size > opts.readChars;
   const pastas = itens.filter(e => e.isDirectory).map(e => e.name + '/');
-  const arquivos = itens.filter(e => !e.isDirectory).map(e => e.size != null ? `${e.name}  ${fmtBytes(e.size)}` : e.name);
-  return [...pastas, ...arquivos].join('\n');
+  const arquivos = itens.filter(e => !e.isDirectory).map(e => e.size != null ? `${e.name}  ${fmtBytes(e.size)}${grande(e) ? '  (large)' : ''}` : e.name);
+  const linhas = [...pastas, ...arquivos];
+  if (itens.some(e => !e.isDirectory && grande(e)))
+    linhas.push('[(large) = bigger than one read_file window. To find values in it, call read_file with query (or search_files) directly; do not inspect it with terminal commands.]');
+  return linhas.join('\n');
 }
 
 // Caminho de pasta UMA vez, arquivos embaixo: numa lista plana o mesmo prefixo

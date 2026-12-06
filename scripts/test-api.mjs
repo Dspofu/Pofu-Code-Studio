@@ -1,8 +1,10 @@
 // Smoke remoto opcional: somente fixtures sintéticas, chave recebida no ambiente.
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
+import { posix } from 'node:path';
 import { readFileTool, readResultTool, fileWindow, formatFileWindow, ToolResultStore } from '../out/tool-results.js';
 import { system_prompt } from '../out/constants.js';
+import { formatListing } from '../out/tool-output.js';
 const endpoint = process.env.POFU_TEST_API_URL;
 const key = process.env.POFU_TEST_API_KEY;
 if (!endpoint || !key) throw new Error('Set POFU_TEST_API_URL and POFU_TEST_API_KEY. This test makes real API requests.');
@@ -76,12 +78,14 @@ for (const fixture of cases) {
       requests.push({ tool: tc.function.name, query: args.query, char_offset: args.char_offset });
       let content;
       if (tc.function.name === 'read_file') {
-        assert.equal(args.filename, 'fixture.txt');
+        // O app resolve o caminho a partir do workspace: "/fixture/fixture.txt" é o mesmo arquivo.
+        assert.equal(posix.resolve('/fixture', args.filename), '/fixture/fixture.txt');
         content = formatFileWindow(args.filename, fileWindow(fixture.text, { ...args, maxChars: fixture.budget }));
       } else if (tc.function.name === 'read_tool_result') {
         content = store.read(args.result_id, args.offset ?? 0, 4000, 'smoke', args.query);
       } else if (tc.function.name === 'list_files') {
-        content = JSON.stringify([{ name: 'fixture.txt', isDirectory: false, size: Buffer.byteLength(fixture.text || '') }]);
+        // O mesmo texto que o app manda: medir com outro formato mediria outra escolha.
+        content = formatListing([{ name: 'fixture.txt', isDirectory: false, size: Buffer.byteLength(fixture.text || '') }], undefined, { readChars: fixture.budget });
       } else {
         const failure = { test: fixture.name, passed: false, calls, requests, unexpectedTool: tc.function.name, command: args.command };
         if (process.env.POFU_TEST_REPORT) writeFileSync(process.env.POFU_TEST_REPORT, JSON.stringify([...report, failure], null, 2));
@@ -98,6 +102,7 @@ for (const fixture of cases) {
   }
   for (const value of fixture.expect) assert.ok(answer.includes(value), `Missing expected value for ${fixture.name}`);
   const reads = calls.filter(x => x === 'read_file').length;
+  if (reads > fixture.maxReads) console.log(JSON.stringify({ test: fixture.name, passed: false, calls, requests, answer: answer.slice(0, 300) }));
   assert.ok(reads <= fixture.maxReads, `${reads} reads for ${fixture.name}`);
   const result = { test: fixture.name, model, passed: true, bytes: fixture.text ? Buffer.byteLength(fixture.text) : undefined, calls, requests };
   report.push(result);

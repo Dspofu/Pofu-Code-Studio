@@ -404,6 +404,11 @@ que a ausência dele.
   mil caracteres caiu para 2,5–3,5 mil; `output_mode: "files"` para 64. O IPC continua
   estruturado — quem formata é o renderer. O `ToolResultStore` guarda string como está (sem
   `JSON.stringify`, que escaparia cada aspa e quebra) e o `restore` aceita texto não-JSON.
+  Arquivo maior que a janela do `read_file` sai com `(large)` e uma linha dizendo para usar
+  `read_file` com `query`: com a regra só no prompt, o `qwen-variant` listava a pasta e ia
+  para `ls -la` no terminal. No caso de 5 MiB do `test:api`, passou de 1/6 para 5/6
+  execuções. O `test:api` usa o mesmo `formatListing` do app: com outro formato, mediria
+  outra escolha.
 - **Enxugar prompt se mede com o modelo REAL**: a revisão da v1.5.1 tirou do prompt o bullet
   "quando o usuário dá um nome de arquivo, chame read_file direto… arquivo grande não precisa
   de ls/stat" por repetir a descrição da ferramenta — e o `test:api` mostrou o Qwen 27B
