@@ -7,6 +7,7 @@
 // antigo, separado em dois endpoints, foi descontinuado pela especificação e fica de fora.
 import { spawn, type ChildProcess } from 'child_process';
 import { pedeLoginOAuth } from './mcp-oauth.js';
+import { MCP_CALL_MS } from './constants.js';
 
 export type McpConfig = {
   command?: string; args?: string[]; env?: Record<string, string>; cwd?: string;
@@ -24,7 +25,7 @@ export class PrecisaLogin extends Error {}
 const PROTOCOLO = '2025-06-18';
 // npx/uvx baixam o pacote na primeira vez: a inicialização pode levar bem mais que uma chamada.
 const INICIO_MS = 90000;
-const CHAMADA_MS = 120000;
+const CHAMADA_MS = MCP_CALL_MS;
 
 interface Transporte {
   request(method: string, params: any, timeoutMs: number): Promise<any>;

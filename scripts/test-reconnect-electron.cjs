@@ -26,7 +26,7 @@ const server = createServer(async (req, res) => {
   if (req.method === 'OPTIONS') return res.end();
   res.setHeader('Content-Type', 'application/json');
   if (req.url.endsWith('/props')) return res.end(JSON.stringify({ default_generation_settings: {}, chat_template: '' }));
-  if (req.url.endsWith('/models')) return res.end(JSON.stringify({ data: [{ id: 'fixture', meta: { n_ctx: 32768 } }] }));
+  if (req.url.endsWith('/models')) return res.end(JSON.stringify({ data: [{ id: 'fixture', meta: { n_ctx: 32768 }, architecture: { input_modalities: ['text'] } }] }));
   if (req.url.endsWith('/usage')) return res.end(JSON.stringify({ schema: 'ai-usage/v1', provider: { id: 'pofu', name: 'Fixture' }, cycle: { used: 750, limit: 3000 }, balances: [{ unit: 'credits', remaining: 2250, used: 750 }] }));
   if (req.url.endsWith('/claim')) return res.end(JSON.stringify({ deviceId: 'test-device', token: 'a'.repeat(64) }));
   if (req.url.endsWith('/sync')) { syncTimes.push(Date.now()); res.statusCode = syncTimes.length === 1 ? 503 : 200; return res.end(JSON.stringify({ commands: [], needsSnapshot: false })); }

@@ -56,8 +56,8 @@ const server = createServer((req, res) => {
       res.end('data: ' + JSON.stringify({choices:[{delta:{content:'THINKING_OK'},finish_reason:'stop'}]}) + '\n\ndata: [DONE]\n\n');
     }); return;
   }
-  if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'pofu-local-test', meta: { n_ctx: 131072 } }] }));
-  if (req.url === '/second/v1/models') return res.end(JSON.stringify({ data: [{ id: 'pofu-second-test', meta: { n_ctx: 131072 } }] }));
+  if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'pofu-local-test', meta: { n_ctx: 131072 }, architecture: { input_modalities: ['text'] } }] }));
+  if (req.url === '/second/v1/models') return res.end(JSON.stringify({ data: [{ id: 'pofu-second-test', meta: { n_ctx: 131072 }, architecture: { input_modalities: ['text'] } }] }));
   if (req.url === '/large') { if (req.method === 'POST') posts++; return res.end(JSON.stringify({ body: bigBody })); }
   if (req.url === '/page') { res.setHeader('Content-Type', 'text/html'); return res.end('<html><title>Pofu fixture</title><body style="background:#172011;color:white"><main><h1>Pofu funcionando</h1><p>' + 'Texto de teste. '.repeat(2000) + '</p></main></body></html>'); }
   // Páginas que travavam o capture_page: diálogo que ninguém vê, laço infinito e servidor mudo.

@@ -1,5 +1,5 @@
 import { workspacePath } from './workspace-path.js';
-import { supportsVision } from './model-vision.js';
+import { declaresInputs, supportsVision } from './model-vision.js';
 import { delegateTasksTool, runSubagents, SUBAGENT_TOOL_NAMES, validateSubagentTasks } from './subagents.js';
 import { computerTools, imageTools } from './computer-tools.js';
 import { mountMentionHighlight, paintMentions } from './mention-highlight.js';
@@ -21,7 +21,7 @@ import { iconeSvg, poeIcone } from './icons.js';
 // Licensed under the Apache License, Version 2.0. See /LICENSE and /NOTICE.
 // Source: https://github.com/Dspofu/Pofu-Code-Studio
 
-import { APP_NAME, MCP_TOKENS_ALERTA, MCP_ADIAR_ACIMA_TOKENS, ASSUMED_CTX_WHEN_UNKNOWN, CABECALHO_INSTRUCOES, CONTINUE_PROMPT, CABECALHO_SKILLS, CHARS_PER_TOKEN, CLIP_MIN_CHARS, DEFAULT_SETTINGS, SKILL_MAX_CHARS, CONTEXT_MARGIN_TOKENS, HISTORY_MIN_FRACTION, KEEP_RECENT_TOOL_RESULTS, PODA_FOLGA, LIMIAR_CONTEXTO_FRIO, LIMIAR_CONVERSA_LONGA, MAX_EMPTY_RETRIES, MAX_LOOP_ITERATIONS, MAX_REQUEST_RETRIES, MAX_SUBAGENT_TURNS, MAX_RECENT_PATHS, MAX_REASONING_DOM_CHARS, MAX_VISION_IMAGES, MODEL_DISCOVERY_TIMEOUT_MS, RESPONSE_WAIT_NOTICE_MS, readCharBudget, READ_OUTLINE_MIN_CHARS, RESPOSTA_MAX_FRACAO, SERVIDOR_PARADO_MS, system_prompt, THINK_LEVELS } from "./constants.js";
+import { APP_NAME, MCP_CALL_MS, MCP_TOKENS_ALERTA, MCP_ADIAR_ACIMA_TOKENS, ASSUMED_CTX_WHEN_UNKNOWN, CABECALHO_INSTRUCOES, CONTINUE_PROMPT, CABECALHO_SKILLS, CHARS_PER_TOKEN, CLIP_MIN_CHARS, DEFAULT_SETTINGS, SKILL_MAX_CHARS, CONTEXT_MARGIN_TOKENS, HISTORY_MIN_FRACTION, KEEP_RECENT_TOOL_RESULTS, PODA_FOLGA, LIMIAR_CONTEXTO_FRIO, LIMIAR_CONVERSA_LONGA, MAX_EMPTY_RETRIES, MAX_LOOP_ITERATIONS, MAX_REQUEST_RETRIES, MAX_SUBAGENT_TURNS, MAX_RECENT_PATHS, MAX_REASONING_DOM_CHARS, MAX_VISION_IMAGES, MODEL_DISCOVERY_TIMEOUT_MS, RESPONSE_WAIT_NOTICE_MS, readCharBudget, READ_OUTLINE_MIN_CHARS, RESPOSTA_MAX_FRACAO, SERVIDOR_PARADO_MS, system_prompt, THINK_LEVELS } from "./constants.js";
 
 // A UI é DOM imperativo puro: quase tudo é buscado por id e usado logo em seguida como
 // campo (.value, .checked, .disabled). Tipar cada busca no ponto de uso daria uma centena
@@ -1959,6 +1959,7 @@ const ERROS_NA_TELA: Array<[RegExp, (m: RegExpMatchArray) => string]> = [
   [/Subagent cancelled by the user/i, () => '↷ Análise interrompida pelo usuário.'],
   [/^Stopped by the user before this tool returned/i, () => '↷ Interrompida pelo Parar antes de terminar.'],
   [/^Not run: the user stopped the agent/i, () => '↷ Não executada: o agente foi parado antes.'],
+  [/^MCP request "[^"]+" timed out after (\d+)s/i, m => `⚠ O servidor MCP não respondeu em ${m[1]} s. Se ele controla outro programa (como o Blender), confira se o programa está aberto e com o add-on ligado.`],
   [/^No result: the app closed or the run broke/i, () => '↷ Sem resultado: o app fechou ou a execução quebrou antes de a ferramenta voltar.'],
   [/did not produce a frame to capture|capture_page did not finish/i, () => '⚠ A página travou e a captura foi interrompida (algum script dela ficou preso).'],
   [/did not respond to text extraction/i, () => '⚠ A página travou antes de entregar o texto.'],
@@ -2603,8 +2604,60 @@ async function delegateTasks(args, workspace: string, toolCallId: string) {
 }
 
 // Preenche (ou atualiza) o resultado dentro do card da chamada
+// Entre os argumentos e o resultado o card ficava parado: num servidor MCP que não responde eram
+// 2 minutos sem nada mudar, e não dava para saber se estava travado ou trabalhando. A linha diz há
+// quanto tempo roda e, quando há prazo, quanto falta para desistir.
+const cronometrosDeFerramenta = new WeakMap<HTMLElement, number>();
+const fmtDuracao = (ms: number, arredonda = Math.floor) => { const s = Math.max(0, arredonda(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+
+function textoDaExecucao(name: string, passou: number) {
+  const rota = mcpRota.get(name);
+  if (rota) {
+    const prazo = Number(mcpSalvos()[rota.server]?.timeout) || MCP_CALL_MS;
+    const base = `Aguardando o servidor MCP "${rota.server}" · ${fmtDuracao(passou)} · desiste em ${fmtDuracao(prazo - passou, Math.ceil)}`;
+    return passou > 20000 ? `${base} — ainda sem resposta; Parar cancela` : base;
+  }
+  if (name === 'execute_command') {
+    const limite = (Number(state.settings.cmdTimeout) || DEFAULT_SETTINGS.cmdTimeout) * 1000;
+    return passou < limite ? `Rodando · ${fmtDuracao(passou)} · vai para segundo plano em ${fmtDuracao(limite - passou, Math.ceil)} se não terminar` : `Rodando · ${fmtDuracao(passou)}`;
+  }
+  if (name === 'ask_user') return `Aguardando sua resposta · ${fmtDuracao(passou)}`;
+  if (name === 'wait_for_process') return `Esperando o processo · ${fmtDuracao(passou)}`;
+  if (name === 'delegate_tasks') return `Subagentes trabalhando · ${fmtDuracao(passou)}`;
+  return `Executando · ${fmtDuracao(passou)}`;
+}
+
+function marcaFerramentaRodando(card: HTMLElement, name: string) {
+  paraFerramentaRodando(card);
+  const inicio = Date.now();
+  const linha = document.createElement('div');
+  linha.className = 'tool-progresso tool-rodando';
+  linha.hidden = true; // ferramenta rápida termina antes de a linha aparecer: sem piscar
+  linha.innerHTML = '<span class="pulso"></span><span class="prog-txt"></span>';
+  card.appendChild(linha);
+  const txt = q<HTMLElement>('.prog-txt', linha);
+  const tick = () => {
+    if (!linha.isConnected) { paraFerramentaRodando(card); return; }
+    const passou = Date.now() - inicio;
+    if (passou < 900) return;
+    const aparecendo = linha.hidden;
+    linha.hidden = false;
+    txt.textContent = textoDaExecucao(name, passou);
+    if (aparecendo) scrollChat();
+  };
+  cronometrosDeFerramenta.set(card, window.setInterval(tick, 500));
+}
+
+function paraFerramentaRodando(card: HTMLElement) {
+  const id = cronometrosDeFerramenta.get(card);
+  if (id !== undefined) clearInterval(id);
+  cronometrosDeFerramenta.delete(card);
+  q('.tool-rodando', card)?.remove();
+}
+
 function fillToolResult(card, name, resultStr, extras: ToolExtras = {}) {
   if (!card) return;
+  paraFerramentaRodando(card);
   if (name === 'delegate_tasks' && typeof resultStr === 'string') {
     resultStr = subagentResultText(resultStr);
     try {
@@ -3751,6 +3804,45 @@ function visionEnabled() {
 
 function detectVision(json, modelId) {
   modelSupportsVision = supportsVision(json, modelId);
+  if (!modelSupportsVision && modelId && !declaresInputs(json, modelId)) void sondaVisao(state.settings.apiUrl, state.settings.apiKey, modelId);
+}
+
+// Uma imagem de 8×8 com max_tokens 1: modelo de texto recusa a requisição (400/500) e o de visão
+// responde 200. Custa uma requisição por endpoint+modelo — o resultado fica guardado, e só
+// falha de rede ou 5xx de servidor fora do ar deixam para tentar de novo.
+const PNG_SONDA = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC';
+const sondasDeVisao = new Map<string, Promise<boolean | null>>();
+async function sondaVisao(apiUrl: string, apiKey: string, modelo: string) {
+  const chave = `pofu.visao:${String(apiUrl).replace(/\/+$/, '')}|${modelo}`;
+  const aplica = (ok: boolean) => {
+    if (state.settings.apiUrl !== apiUrl || state.settings.model !== modelo || !ok) return;
+    modelSupportsVision = true;
+    updateVisionStatus();
+  };
+  let guardado: string | null = null;
+  try { guardado = localStorage.getItem(chave); } catch { /* sem armazenamento: sonda de novo */ }
+  if (guardado === '1' || guardado === '0') { aplica(guardado === '1'); return; }
+  if (!sondasDeVisao.has(chave)) {
+    sondasDeVisao.set(chave, (async () => {
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+        const res = await fetch(`${String(apiUrl).replace(/\/+$/, '')}/chat/completions`, {
+          method: 'POST', headers, signal: AbortSignal.timeout(60000),
+          body: JSON.stringify({ model: modelo, max_tokens: 1, stream: false, messages: [{ role: 'user', content: [
+            { type: 'text', text: 'Reply with OK.' }, { type: 'image_url', image_url: { url: PNG_SONDA } }] }] })
+        });
+        // 401/429 e servidor caído não dizem nada sobre imagem.
+        if (res.status === 401 || res.status === 403 || res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) return null;
+        const ok = res.ok;
+        try { localStorage.setItem(chave, ok ? '1' : '0'); } catch { /* idem */ }
+        return ok;
+      } catch { return null; }
+      finally { setTimeout(() => sondasDeVisao.delete(chave), 0); }
+    })());
+  }
+  const ok = await sondasDeVisao.get(chave);
+  if (ok !== null) aplica(ok);
 }
 
 // Índices das mensagens cujo print ainda deve acompanhar o histórico. Prints antigos
@@ -5256,6 +5348,7 @@ async function agentTurns(chat) {
             // Chamar uma adiada sem carregar também vale: o nome está no índice e o servidor
             // valida os argumentos; ela passa a ir com o schema dali em diante.
             if (mcpAdiadas.has(name)) marcaMcpCarregada(chat, [name]);
+            marcaFerramentaRodando(card, name);
             const execucao = name === 'load_mcp_tools' ? Promise.resolve(carregaFerramentasMcp(chat, args)) : runTool(name, args, chat.path, toolCall && toolCall.id);
             // Subagentes e pergunta tratam o Parar por conta própria e devolvem o parcial.
             const saida = TRATAM_PARADA.has(name) ? await execucao : await Promise.race([execucao, sinalDeParada.promessa]);

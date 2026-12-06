@@ -26,8 +26,8 @@ ipcMain.handle = (channel, handler) => originalHandle(channel, channel === 'save
   return handler(...args);
 } : handler);
 const modelData = () => JSON.stringify({ data: [
-  { id: 'fixture', ...(llamaMetadata ? { owned_by: 'llamacpp' } : {}), meta: { n_ctx: 32768 } },
-  { id: 'other', owned_by: 'llamacpp' }
+  { id: 'fixture', ...(llamaMetadata ? { owned_by: 'llamacpp' } : {}), meta: { n_ctx: 32768 }, architecture: { input_modalities: ['text'] } },
+  { id: 'other', owned_by: 'llamacpp', architecture: { input_modalities: ['text'] } }
 ] });
 function respond(res, content) {
   if (res.destroyed) return;

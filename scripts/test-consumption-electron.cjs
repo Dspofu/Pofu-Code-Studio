@@ -17,7 +17,7 @@ let lateResolve;
 const server = createServer((req, res) => {
   requests.push({ url: req.url, authorization: req.headers.authorization });
   res.setHeader('Content-Type', 'application/json');
-  if (req.url.endsWith('/models')) return res.end(JSON.stringify({ data: [{ id: 'fixture-model' }] }));
+  if (req.url.endsWith('/models')) return res.end(JSON.stringify({ data: [{ id: 'fixture-model', architecture: { input_modalities: ['text'] } }] }));
   if (req.url === '/v1/usage') return res.end(JSON.stringify({ schema: 'ai-usage/v1', provider: { id: 'pofu', name: 'Pofu Server' }, scope: 'account',
     balances: [{ unit: 'credits', remaining: 2500, used: 500 }], cycle: { used: 500, limit: 3000, renewsAt: Date.now() + 86400000 }, plan: { name: 'Studio' } }));
   if (req.url === '/slow/v1/usage') { lateResolve = () => res.end(JSON.stringify({ schema: 'ai-usage/v1', provider: { id: 'pofu', name: 'Resposta antiga' }, scope: 'account', balances: [{ unit: 'credits', remaining: 999999, used: 1 }] })); return; }

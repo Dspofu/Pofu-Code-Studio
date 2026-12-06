@@ -231,6 +231,10 @@ export const MAX_VISION_IMAGES = 2;
 // Acima disto as definições de um servidor MCP pesam como uma conversa inteira em CADA requisição (o Higgsfield
 // remoto expõe 184 ferramentas, ~100 mil tokens): a lista avisa e sugere escolher as ferramentas com "tools".
 export const MCP_TOKENS_ALERTA = 15000;
+// Prazo de uma chamada MCP sem resposta (o "timeout" do servidor na config troca). Mora aqui porque
+// o card em execução mostra quanto falta: o servidor do Blender sem o add-on ligado não responde,
+// e eram 2 minutos de card parado sem saber se tinha travado.
+export const MCP_CALL_MS = 120000;
 // Servidor cujas definições passam disto vai ao modelo só como índice de nomes, e o schema de
 // cada ferramenta entra quando ele pede (load_mcp_tools) — ver src/mcp-adiadas.ts. Abaixo do
 // limite o schema vai direto: com poucas ferramentas o passo extra custaria mais que poupa.

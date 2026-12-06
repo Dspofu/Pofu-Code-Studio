@@ -483,3 +483,5 @@ header > .btn-sidebar-toggle + .studio-heading { margin-right: auto; }
 .mcp-json summary { margin-bottom: 8px; color: var(--muted); font-size: 12px; cursor: pointer; }
 .mcp-json textarea { width: 100%; min-height: 180px; }
 @media (prefers-reduced-motion: reduce) { .app-sidebar, body.sidebar-oculta .app-sidebar { transition: none; } }
+.tool-card .tool-rodando[hidden] { display: none; }
+.tool-card .tool-rodando .pulso { background: var(--accent-2); }

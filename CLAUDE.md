@@ -214,8 +214,13 @@ que a ausência dele.
   necessário para o `capturePage()` não sair em branco) e devolve `{ text, image }`. O PNG vai
   para `userData/screenshots`; no histórico fica só o **caminho** (o base64 mora em `shotCache`,
   em memória) — persistir o base64 inflaria o `app-store.json`. O reenvio ao modelo só acontece
-  quando o `/v1/models` anuncia `capabilities: multimodal` (`detectVision`): mandar `image_url`
-  para modelo de texto derruba a requisição inteira. `full_page` existe porque sem ele o agente
+  com visão confirmada (`detectVision`): mandar `image_url` para modelo de texto derruba a
+  requisição inteira. Confirmada = o `/v1/models` anuncia (`capabilities` ou `input_modalities`)
+  ou, quando ele não diz NADA sobre entradas, a `sondaVisao` mandou uma imagem de 8×8 com
+  `max_tokens: 1` e recebeu 200 — o `qwen-variant` do ai.pofuserver.com lê imagem e o
+  `/models` dele só traz id, preço e `n_ctx`. A sonda roda uma vez por endpoint+modelo
+  (`localStorage`); servidor de teste falso deve declarar `input_modalities`, senão a sonda
+  conta como uma requisição a mais ao modelo. `full_page` existe porque sem ele o agente
   valida só a primeira dobra e declara "tudo certo" sem ter visto o rodapé. Só os
   `MAX_VISION_IMAGES` prints mais recentes voltam, porque cada imagem custa milhares de tokens
   de visão.
