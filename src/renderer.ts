@@ -2426,6 +2426,14 @@ function criaCardFerramentaViva() {
       if (!meta) return '';
       return alvo ? `${meta.label.toLowerCase()}: ${alvo}` : meta.label.toLowerCase();
     },
+    // Servidor que entrega a chamada inteira só no fim não dá argumento para desenhar: medido
+    // no ai.pofuserver.com, 8 s de silêncio depois do raciocínio e 2,9 mil caracteres de
+    // Python num chunk só. O cronômetro mostra que o modelo segue trabalhando.
+    aguarda(ms: number) {
+      if (nome || raw) return;
+      progTxt.innerText = `o modelo está escrevendo · ${fmtDuracao(ms)}`;
+    },
+    vazio() { return !nome && !raw; },
     // Descarrega o último quadro e devolve o elemento, para o appendToolCall reaproveitar.
     encerra() {
       if (quadro) { cancelAnimationFrame(quadro); quadro = 0; }
@@ -5034,7 +5042,25 @@ async function agentTurns(chat) {
       for (const c of cardsVivos) if (c) c.remove();
       cardsVivos = [];
     };
+    // Silêncio depois que o modelo já começou a responder é a chamada de ferramenta sendo
+    // gerada num servidor que só a envia pronta (ver `aguarda`). O card de espera ocupa o
+    // índice 0 e vira o card da chamada quando ela chega; se vier texto, ele sai.
+    let ultimoDelta = 0;
+    const iniciaVigia = () => {
+      ultimoDelta = 0;
+      return setInterval(() => {
+        if (!ultimoDelta || stopRequested) return;
+        const parado = Date.now() - ultimoDelta;
+        if (!cardsVivos.length) {
+          if (parado < 1500) return;
+          fechaRaciocinio();
+          cardsVivos[0] = criaCardFerramentaViva();
+        }
+        cardsVivos[0]?.aguarda(parado);
+      }, 500);
+    };
     const onReasoning = (delta) => {
+      ultimoDelta = Date.now();
       hideTyping();
       setAppTitle('pensando…');
       if (!liveReason) {
@@ -5044,6 +5070,8 @@ async function agentTurns(chat) {
       escritorReason.escreve(delta);
     };
     const onContent = (delta) => {
+      ultimoDelta = Date.now();
+      if (cardsVivos.length === 1 && cardsVivos[0].vazio()) limpaCardsVivos();
       hideTyping();
       fechaRaciocinio();
       setAppTitle('gerando resposta…');
@@ -5057,6 +5085,7 @@ async function agentTurns(chat) {
     // completamente parada do fim do texto até o resultado da ferramenta — o que num
     // write_file grande são dezenas de segundos que parecem travamento.
     const onToolCall = (i, nome, argsBrutos) => {
+      ultimoDelta = Date.now();
       hideTyping();
       fechaRaciocinio();
       if (!cardsVivos[i]) cardsVivos[i] = criaCardFerramentaViva();
@@ -5087,7 +5116,9 @@ async function agentTurns(chat) {
       // VAZIO aqui, e o erro de rede aparecia como "o modelo não enviou uma resposta".
       result = null;
       abortController = new AbortController();
+      const vigia = iniciaVigia();
       try {
+        try {
         result = await streamChatCompletion({
           apiUrl, apiKey,
           payload: {
@@ -5102,6 +5133,7 @@ async function agentTurns(chat) {
           signal: abortController.signal,
           onContent, onReasoning, onToolCall, onProgress: mostraProgressoDoPrompt, onConnected: mostraConexaoDaRequisicao
         });
+        } finally { clearInterval(vigia); }
         lastErr = null;
         // Fim de turno sem texto nem ferramenta é geração estocástica (o Qwen fecha depois
         // do <think>, ou escreve o tool_call DENTRO dele) e passa ao repetir. Sem espera: o

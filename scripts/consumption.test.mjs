@@ -22,6 +22,7 @@ test('identificação por host real, nunca por texto ou prefixo da chave', () =>
   assert.equal(consumptionKind('https://openrouter.ai/api/v1'), 'openrouter');
   assert.equal(consumptionKind('https://api.deepseek.com/v1'), 'deepseek');
   assert.equal(consumptionKind('https://ai.pofuserver.com/v1'), 'pofu');
+  assert.equal(consumptionKind('https://pofuserver.com/v1'), 'pofu');
   for (const endpoint of ['https://api.openai.com.evil.test/v1', 'https://evil.test/api.openai.com', 'invalid']) assert.equal(consumptionKind(endpoint), 'compatible');
 });
 test('tokens OpenAI, Anthropic e DeepSeek preservam cache sem duplicar entrada', () => {

@@ -25,7 +25,7 @@ export class RemoteControl {
   private resumed = false;
   private paused = false;
   constructor(private file: string, private cipher: Cipher, private command: (c: any) => void, private changed: (s: any) => void) {}
-  status() { return { server: this.link?.server || 'https://ai.pofuserver.com', deviceId: this.link?.deviceId || '', name: this.link?.name || '', enabled: !!this.link?.enabled, state: this.state, message: this.message, retryAt: this.retryAt }; }
+  status() { return { server: this.link?.server || 'https://pofuserver.com', deviceId: this.link?.deviceId || '', name: this.link?.name || '', enabled: !!this.link?.enabled, state: this.state, message: this.message, retryAt: this.retryAt }; }
   private announce(state: string, message: string) { const changed = this.state !== state || this.message !== message; this.state = state; this.message = message; if (changed) this.changed(this.status()); }
   private save() {
     if (!this.link) { if (existsSync(this.file)) unlinkSync(this.file); return; }

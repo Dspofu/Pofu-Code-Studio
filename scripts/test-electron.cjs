@@ -45,7 +45,12 @@ const server = createServer((req, res) => {
         usage: { prompt_tokens: Math.round(raw.length / 4), completion_tokens: 5, total_tokens: Math.round(raw.length / 4) + 5 },
         timings: { cache_n: 900, prompt_n: 100, prompt_per_second: 512.4 } };
       res.setHeader('Content-Type', 'text/event-stream');
-      res.end('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: null }] }) + '\n\ndata: ' + JSON.stringify(fim) + '\n\ndata: [DONE]\n\n');
+      const resto = 'data: ' + JSON.stringify({ choices: [{ delta, finish_reason: null }] }) + '\n\ndata: ' + JSON.stringify(fim) + '\n\ndata: [DONE]\n\n';
+      // silencioMs imita o servidor que só entrega a chamada pronta: raciocínio, silêncio e
+      // os argumentos inteiros num chunk só (medido no ai.pofuserver.com).
+      if (!passo.silencioMs) { res.end(resto); return; }
+      res.write('data: ' + JSON.stringify({ choices: [{ delta: { reasoning_content: 'pensando na chamada' }, finish_reason: null }] }) + '\n\n');
+      setTimeout(() => res.end(resto), passo.silencioMs);
     }); return;
   }
   if (req.url === '/v1/chat/completions' && validateThinking) {
@@ -316,6 +321,16 @@ async function main() {
     assert.match(resultados[2], /^\{"error":"Loop detected/);
     const texto = await js(`document.getElementById('chat-box').textContent`);
     assert.match(texto, /cache 90%/); assert.match(texto, /leitura 512 tok\/s/);
+    agenteRoteiro = null;
+  });
+  await check('silêncio antes da chamada mostra card de espera, que vira o card da ferramenta', async () => {
+    agenteRoteiro = [{ tool: 'search_files', id: 'silencio-1', args: { query: 'TERMO_SILENCIO_POFU' }, silencioMs: 3500 }, { content: 'FIM_SILENCIO' }];
+    await typeSlash('Teste do silêncio antes da chamada.'); await pressSlash('Enter');
+    const espera = await js(`new Promise((resolve,reject)=>{let n=0;const poll=()=>{const c=[...document.querySelectorAll('.tool-card.viva')].at(-1);c&&/o modelo está escrevendo · 0:0[1-3]/.test(c.textContent)?resolve(c.textContent):++n>150?reject(new Error('waiting card did not appear')):setTimeout(poll,40)};poll();})`);
+    assert.match(espera, /Preparando chamada/);
+    await js(`new Promise((resolve,reject)=>{let n=0;const poll=()=>document.getElementById('chat-box').textContent.includes('FIM_SILENCIO')&&!document.body.classList.contains('agent-running')?resolve(true):++n>250?reject(new Error('silence script did not finish')):setTimeout(poll,40);poll();})`);
+    assert.equal(await js(`document.querySelectorAll('.tool-card.viva').length`), 0);
+    assert.equal(await js(`[...document.querySelectorAll('.tool-card')].filter(c=>/TERMO_SILENCIO_POFU/.test(c.textContent)).length`), 1);
     agenteRoteiro = null;
   });
   await check('Parar solta o turno mesmo com uma ferramenta pendurada', async () => {

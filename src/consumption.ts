@@ -23,7 +23,7 @@ export function consumptionKind(apiUrl: string): ConsumptionKind {
     if (host === 'api.anthropic.com') return 'anthropic';
     if (host === 'openrouter.ai') return 'openrouter';
     if (host === 'api.deepseek.com') return 'deepseek';
-    if (['ai.pofuserver.com', 'origin.pofuserver.com'].includes(host)) return 'pofu';
+    if (['pofuserver.com', 'ai.pofuserver.com', 'origin.pofuserver.com'].includes(host)) return 'pofu';
   } catch {}
   return 'compatible';
 }
