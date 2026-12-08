@@ -15,13 +15,14 @@ import { LoopGuard, chaveDaChamada, temEfeito } from './loop-guard.js';
 import { formataEstrutura, suportaEstrutura } from './outline.js';
 import { RetryPolicy, retryAfterMs } from './retry-policy.js';
 import { reparaChamadasSemResposta } from './reparo-historico.js';
+import { imagensDaMensagem, janelaDeVisao, tetoDeImagens } from './janela-visao.js';
 import { iconeSvg, poeIcone } from './icons.js';
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026-present the Pofu Code Studio authors. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See /LICENSE and /NOTICE.
 // Source: https://github.com/Dspofu/Pofu-Code-Studio
 
-import { APP_NAME, MCP_CALL_MS, MCP_TOKENS_ALERTA, MCP_ADIAR_ACIMA_TOKENS, ASSUMED_CTX_WHEN_UNKNOWN, CABECALHO_INSTRUCOES, CONTINUE_PROMPT, CABECALHO_SKILLS, CHARS_PER_TOKEN, CLIP_MIN_CHARS, DEFAULT_SETTINGS, SKILL_MAX_CHARS, CONTEXT_MARGIN_TOKENS, HISTORY_MIN_FRACTION, KEEP_RECENT_TOOL_RESULTS, PODA_FOLGA, LIMIAR_CONTEXTO_FRIO, LIMIAR_CONVERSA_LONGA, MAX_EMPTY_RETRIES, MAX_LOOP_ITERATIONS, MAX_REQUEST_RETRIES, MAX_SUBAGENT_TURNS, MAX_RECENT_PATHS, MAX_REASONING_DOM_CHARS, MAX_VISION_IMAGES, MODEL_DISCOVERY_TIMEOUT_MS, RESPONSE_WAIT_NOTICE_MS, readCharBudget, READ_OUTLINE_MIN_CHARS, RESPOSTA_MAX_FRACAO, SERVIDOR_PARADO_MS, system_prompt, THINK_LEVELS } from "./constants.js";
+import { APP_NAME, MCP_CALL_MS, MCP_TOKENS_ALERTA, MCP_ADIAR_ACIMA_TOKENS, ASSUMED_CTX_WHEN_UNKNOWN, CABECALHO_INSTRUCOES, CONTINUE_PROMPT, CABECALHO_SKILLS, CHARS_PER_TOKEN, CLIP_MIN_CHARS, DEFAULT_SETTINGS, SKILL_MAX_CHARS, CONTEXT_MARGIN_TOKENS, HISTORY_MIN_FRACTION, KEEP_RECENT_TOOL_RESULTS, PODA_FOLGA, LIMIAR_CONTEXTO_FRIO, LIMIAR_CONVERSA_LONGA, MAX_EMPTY_RETRIES, MAX_LOOP_ITERATIONS, MAX_REQUEST_RETRIES, MAX_SUBAGENT_TURNS, MAX_RECENT_PATHS, MAX_REASONING_DOM_CHARS, MAX_VISION_IMAGES, VISAO_TETO_IMAGENS, VISAO_FRACAO_CONTEXTO, TOKENS_POR_IMAGEM,MODEL_DISCOVERY_TIMEOUT_MS, RESPONSE_WAIT_NOTICE_MS, readCharBudget, READ_OUTLINE_MIN_CHARS, RESPOSTA_MAX_FRACAO, SERVIDOR_PARADO_MS, system_prompt, THINK_LEVELS } from "./constants.js";
 
 // A UI é DOM imperativo puro: quase tudo é buscado por id e usado logo em seguida como
 // campo (.value, .checked, .disabled). Tipar cada busca no ponto de uso daria uma centena
@@ -1210,6 +1211,7 @@ function resetConversationContext() {
   leiturasEntregues = new Map();
   ultimaPoda = 0;
   avisouPoda = false;
+  ultimasImagens = 0;
   state.usage.lastTotal = 0;
   const messages = activeChat()?.messages || [];
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -1760,6 +1762,7 @@ function truncaHistorico(chat, n) {
   chat.messages = chat.messages.slice(0, n);
   if ((chat.podaManualAte || 0) > n) chat.podaManualAte = n;
   if ((chat.podaAutoAte || 0) > n) chat.podaAutoAte = n;
+  if ((chat.visaoDesde || 0) > n) chat.visaoDesde = n;
 }
 
 // Reenvia a partir de uma mensagem do usuário: coloca no composer e trunca o histórico
@@ -3759,10 +3762,11 @@ function activeTools(chat?: Chat) {
 let modelSupportsVision = false;
 // caminho do png -> data URL, para não reler o disco a cada requisição. O teto existe
 // porque cada entrada é uma imagem inteira em base64 (centenas de KB) e uma sessão longa
-// acumularia dezenas delas em memória sem nunca usar de novo — só as MAX_VISION_IMAGES
-// mais recentes voltam ao modelo, e o hydrateShots relê do disco o que faltar.
+// acumularia dezenas delas em memória sem nunca usar de novo — só a janela de visão (até
+// VISAO_TETO_IMAGENS) volta ao modelo, e o hydrateShots relê do disco o que faltar. Menor que
+// a janela, o cache despejaria uma imagem que ainda vai no payload e ela sumiria do prefixo.
 const shotCache = new Map();
-const CACHE_IMAGENS_MAX = MAX_VISION_IMAGES * 4;
+const CACHE_IMAGENS_MAX = VISAO_TETO_IMAGENS * 2;
 function guardaNoCacheDeImagens(caminho, dataUrl) {
   if (!caminho || !dataUrl) return;
   shotCache.set(caminho, dataUrl);
@@ -3775,6 +3779,7 @@ let ultimaPoda = 0;          // quantos resultados o último payload encurtou
 let avisouPoda = false;      // o aviso de compactação é dado uma vez por conversa, não por turno
 let ultimoSystemChars = 0;   // tamanho do prompt de sistema atual, descontado do orçamento do histórico
 let ultimoToolsChars = 0;    // idem para as definições das ferramentas, que também vão em toda requisição
+let ultimasImagens = 0;      // imagens do último payload: custam tokens de visão que o texto não conta
 
 // Caracteres por token medidos contra o que o servidor COBROU (usage.prompt_tokens), por
 // modelo. O 3,5 fixo errava para os dois lados conforme o conteúdo — 99 mil estimados para
@@ -3800,7 +3805,8 @@ function calibraTokens(chars, tokens) {
 // n_ctx local — o histórico ficava só com o piso e era compactado cedo demais.
 function reservaTokens(ctx) {
   const resposta = Math.min(state.settings.maxTokens || 4096, Math.floor(ctx * RESPOSTA_MAX_FRACAO));
-  return resposta + Math.ceil((ultimoSystemChars + ultimoToolsChars) / charsPorToken()) + CONTEXT_MARGIN_TOKENS;
+  return resposta + Math.ceil((ultimoSystemChars + ultimoToolsChars) / charsPorToken()) + CONTEXT_MARGIN_TOKENS
+    + ultimasImagens * TOKENS_POR_IMAGEM;
 }
 // Aperto extra da poda depois que o servidor recusou por excesso de contexto (vale até o
 // fim da execução, zerado a cada mensagem nova).
@@ -3853,28 +3859,19 @@ async function sondaVisao(apiUrl: string, apiKey: string, modelo: string) {
   if (ok !== null) aplica(ok);
 }
 
-// Índices das mensagens cujo print ainda deve acompanhar o histórico. Prints antigos
-// saem porque cada imagem custa milhares de tokens de visão — em poucas capturas o
-// contexto acabaria, e o que interessa ao modelo é sempre a tela mais recente.
-// Caminhos das imagens que uma mensagem carrega: print do capture_page (mensagem de
-// ferramenta) ou imagem que o usuário anexou. As duas custam o mesmo orçamento de visão,
-// então dividem o mesmo teto.
-function imagensDaMensagem(m) {
-  if (m.role === 'tool' && m.image && m.image.path) return [m.image.path];
-  if (m.role === 'user' && m.attachments) return m.attachments.filter(a => a.imagemPath).map(a => a.imagemPath);
-  return [];
-}
-
+// Índices das mensagens cujas imagens ainda acompanham o histórico (ver src/janela-visao.ts:
+// a janela só anda em saltos, para o prefixo em cache não mudar a cada print). A marca mora
+// no chat, como a da poda; o contexto é o do modelo, apertado pelo teto do usuário.
 function recentShotIndexes(messages) {
-  const idx = [];
-  let imagens = 0;
-  for (let i = messages.length - 1; i >= 0 && imagens < MAX_VISION_IMAGES; i--) {
-    const n = imagensDaMensagem(messages[i]).length;
-    if (!n) continue;
-    idx.push(i);
-    imagens += n;
-  }
-  return new Set(idx);
+  const chat = activeChat();
+  const daConversa = !!chat && chat.messages === messages;
+  const capUsuario = Number(state.settings.historyCap) || 0;
+  const ctx = state.modelCtx || ASSUMED_CTX_WHEN_UNKNOWN;
+  const teto = tetoDeImagens(capUsuario > 0 ? Math.min(ctx, capUsuario) : ctx, {
+    manter: MAX_VISION_IMAGES, maximo: VISAO_TETO_IMAGENS, fracao: VISAO_FRACAO_CONTEXTO, tokensPorImagem: TOKENS_POR_IMAGEM });
+  const { indices, desde } = janelaDeVisao(messages, daConversa ? (chat.visaoDesde || 0) : 0, teto, MAX_VISION_IMAGES);
+  if (daConversa) chat.visaoDesde = desde;
+  return indices;
 }
 
 // Relê do disco os prints que voltarão ao modelo (ao reabrir um chat o cache está vazio).
@@ -5565,7 +5562,10 @@ function compactToolResults(messages) {
 
 // Monta o payload para o servidor: remove reasoning_content e expande anexos no conteúdo do usuário
 function toApiMessages(messages) {
-  const comPrint = visionEnabled() ? recentShotIndexes(messages) : new Set();
+  const comPrint = visionEnabled() ? recentShotIndexes(messages) : new Set<number>();
+  // Antes da poda: a reserva dela desconta os tokens de visão das imagens que vão junto.
+  ultimasImagens = 0;
+  for (const i of comPrint) ultimasImagens += imagensDaMensagem(messages[i]).length;
   const compactados = compactToolResults(messages);
   // A contagem sobe a cada turno, então comparar com a anterior avisava de novo toda
   // vez. O usuário só precisa saber UMA vez que a compactação entrou; o estado contínuo

@@ -221,9 +221,19 @@ que a ausência dele.
   `/models` dele só traz id, preço e `n_ctx`. A sonda roda uma vez por endpoint+modelo
   (`localStorage`); servidor de teste falso deve declarar `input_modalities`, senão a sonda
   conta como uma requisição a mais ao modelo. `full_page` existe porque sem ele o agente
-  valida só a primeira dobra e declara "tudo certo" sem ter visto o rodapé. Só os
-  `MAX_VISION_IMAGES` prints mais recentes voltam, porque cada imagem custa milhares de tokens
-  de visão.
+  valida só a primeira dobra e declara "tudo certo" sem ter visto o rodapé.
+- **Quais imagens voltam como pixels é uma JANELA que só anda em saltos**
+  (`src/janela-visao.ts`, marca `chat.visaoDesde`, mesma ideia do `podaAutoAte`): ela junta
+  imagens até um teto (10% do contexto, de `MAX_VISION_IMAGES` a `VISAO_TETO_IMAGENS`) e
+  então pula de uma vez até sobrarem as `MAX_VISION_IMAGES` mais recentes. Era "sempre as 2
+  últimas": a cada print novo (capture_page, capture_screen, imagem de resultado MCP) a mais
+  antiga saía do MEIO da conversa, o prefixo mudava ali e o servidor reprocessava tudo depois
+  dela — num modelo híbrido (Qwen3.5/Qwen4), a conversa inteira, porque o estado recorrente
+  só volta até o último turno. Medido no airun com o Qwen4-35B-A3B, 12 passos de agente com
+  uma imagem nova cada: o jeito antigo zerava o cache a partir do 3º passo (25 mil tokens
+  reprocessados); a janela quebra uma vez, no salto (10 mil). O `shotCache` precisa caber a
+  janela inteira (senão a imagem some do payload por despejo), e as imagens enviadas entram
+  na reserva da poda (`ultimasImagens` × `TOKENS_POR_IMAGEM`).
 - **Print da página inteira NÃO estica a janela**: era assim, e todo elemento de `100vh` esticava
   junto — o hero ocupava o print inteiro e as seções de baixo nunca apareciam (medido). Agora o
   `Page.captureScreenshot` do protocolo de depuração desenha além da janela

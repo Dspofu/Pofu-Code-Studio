@@ -232,6 +232,9 @@ interface Chat {
   /** Índice até onde a poda automática já encurtou. Memória: o que foi podado continua
    *  podado, para o prefixo da requisição não mudar a cada turno (ver compactToolResults). */
   podaAutoAte?: number;
+  /** Índice a partir do qual as imagens voltam ao modelo como pixels. Só anda em saltos,
+   *  para as imagens já enviadas não mudarem a cada turno (ver src/janela-visao.ts). */
+  visaoDesde?: number;
   /** A última execução do agente terminou antes da resposta final (erro, Parar, corte).
    *  Persistido para o botão de continuar sobreviver a reabrir o app. */
   interrompido?: boolean;

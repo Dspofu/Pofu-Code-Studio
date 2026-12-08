@@ -9,10 +9,10 @@ export const RESULTADO_PERDIDO = JSON.stringify({
   error: 'No result: the app closed or the run broke before this tool returned. Check its effects before relying on them.'
 });
 
-type HistoricoReparavel = { messages: ChatMessage[]; podaManualAte?: number; podaAutoAte?: number };
+type HistoricoReparavel = { messages: ChatMessage[]; podaManualAte?: number; podaAutoAte?: number; visaoDesde?: number };
 
 // Cada chamada órfã ganha um resultado dizendo que não voltou, logo depois das que voltaram.
-// Devolve quantos resultados entraram. As marcas de poda são ÍNDICES (ver truncaHistorico no
+// Devolve quantos resultados entraram. As marcas de poda e de visão são ÍNDICES (ver truncaHistorico no
 // renderer): o que estava depois do ponto de inserção anda junto.
 export function reparaChamadasSemResposta(chat: HistoricoReparavel): number {
   let inseridos = 0;
@@ -32,6 +32,7 @@ export function reparaChamadasSemResposta(chat: HistoricoReparavel): number {
     chat.messages.splice(fim, 0, ...novas);
     if ((chat.podaManualAte || 0) >= fim) chat.podaManualAte += novas.length;
     if ((chat.podaAutoAte || 0) >= fim) chat.podaAutoAte += novas.length;
+    if ((chat.visaoDesde || 0) >= fim) chat.visaoDesde += novas.length;
     inseridos += novas.length;
     i = fim + novas.length - 1;
   }

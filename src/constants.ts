@@ -223,10 +223,20 @@ export const ASSUMED_CTX_WHEN_UNKNOWN = 32768;
 // e o agente chama a ferramenta de novo, gastando mais contexto do que economizou.
 export const CLIP_MIN_CHARS = 1024;
 
-// Prints reenviados ao modelo por requisição. Cada imagem custa vários milhares de tokens
-// de visão; mandar o histórico inteiro de prints estoura o contexto em poucas capturas,
-// então só as capturas mais recentes voltam — as antigas continuam visíveis para o usuário.
+// Prints reenviados ao modelo. Cada imagem custa centenas a milhares de tokens de visão, e
+// mandar o histórico inteiro de prints estoura o contexto em poucas capturas, então só uma
+// janela das mais recentes volta — as antigas continuam visíveis para o usuário. A janela
+// (src/janela-visao.ts) JUNTA imagens até VISAO_TETO_IMAGENS e então salta de uma vez até
+// sobrarem as MAX_VISION_IMAGES mais recentes: mandar sempre só as 2 últimas tirava uma
+// imagem do meio da conversa a cada print novo, e o servidor reprocessava tudo depois dela
+// (num modelo híbrido, a conversa inteira). O teto é uma fração do contexto: com 32k cabem 3,
+// com 128k ou mais, 8.
 export const MAX_VISION_IMAGES = 2;
+export const VISAO_TETO_IMAGENS = 8;
+export const VISAO_FRACAO_CONTEXTO = 0.1;
+// Estimativa por imagem para o teto e para a reserva da poda: um print de 1024 px de largura
+// dá ~770 tokens em patches de 32 px (Qwen3.5/Qwen4) e ~1000 em patches de 28 px (Qwen2.5-VL).
+export const TOKENS_POR_IMAGEM = 1000;
 
 // Acima disto as definições de um servidor MCP pesam como uma conversa inteira em CADA requisição (o Higgsfield
 // remoto expõe 184 ferramentas, ~100 mil tokens): a lista avisa e sugere escolher as ferramentas com "tools".
