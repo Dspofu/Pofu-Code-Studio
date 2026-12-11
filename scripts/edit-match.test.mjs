@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyEdit, applyEdits, reindent } from '../out/edit-match.js';
+import { applyEdit, applyEdits, reindent, vezesJaAplicada } from '../out/edit-match.js';
 
 test('exato continua o primeiro caminho, com $& literal', () => {
   const r = applyEdit('const a = 1;\n', 'a = 1', 'a = "$&$1$$"');
@@ -75,4 +75,37 @@ test('várias edições são atômicas e enxergam a anterior', () => {
 
 test('reindent preserva o aninhamento relativo', () => {
   assert.equal(reindent('    if a:', 'if a:', 'if a:\n  b()\nc()'), '    if a:\n      b()\n    c()');
+});
+
+test('new_text igual ao old_text sem a quebra do fim é recusado, sem gravar', () => {
+  const arquivo = 'a\n  for (x) {\n    f(x);\n  }\n  depois();\n';
+  const bloco = '  for (x) {\n    f(x);\n  }\n';
+  assert.deepEqual(applyEdit(arquivo, bloco, bloco.trimEnd()), { ok: false, kind: 'trailing_only' });
+  assert.deepEqual(applyEdit(arquivo, bloco + '  ', bloco), { ok: false, kind: 'trailing_only' });
+  // Indentação mudada no meio é legítima: grava, mas avisa que só espaço mudou.
+  const r = applyEdit(arquivo, '    f(x);', '      f(x);');
+  assert.equal(r.ok, true); assert.equal(r.soEspaco, true);
+  const real = applyEdit(arquivo, '    f(x);', '    g(x);');
+  assert.equal(real.ok, true); assert.equal(real.soEspaco, undefined);
+});
+
+test('lote marca as edições que só mexem em espaço', () => {
+  const r = applyEdits('a\nb\nc\n', [{ old_text: 'a', new_text: 'A' }, { old_text: 'b', new_text: ' b' }]);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.applied.map(a => !!a.soEspaco), [false, true]);
+});
+
+test('conta as vezes que a mesma edição já foi aplicada com sucesso no histórico', () => {
+  const args = { filename: 'jogo/index.html', edits: [{ old_text: 'x', new_text: 'y' }] };
+  const chamada = (id, a) => ({ role: 'assistant', content: null, tool_calls: [{ id, function: { name: 'edit_file', arguments: JSON.stringify(a) } }] });
+  const res = (id, ok) => ({ role: 'tool', tool_call_id: id, content: JSON.stringify({ operation_status: ok ? 'completed' : 'failed', success: ok }) });
+  const msgs = [
+    chamada('1', args), res('1', true),
+    chamada('2', { ...args, filename: 'JOGO\\index.html' }), res('2', true),
+    chamada('3', args), res('3', false),
+    chamada('4', { ...args, edits: [{ old_text: 'x', new_text: 'z' }] }), res('4', true),
+    chamada('5', args)
+  ];
+  assert.equal(vezesJaAplicada(msgs, args), 2);
+  assert.equal(vezesJaAplicada(msgs, { filename: 'outro.html', old_text: 'x', new_text: 'y' }), 0);
 });

@@ -15,14 +15,16 @@ import { LoopGuard, chaveDaChamada, temEfeito } from './loop-guard.js';
 import { formataEstrutura, suportaEstrutura } from './outline.js';
 import { RetryPolicy, retryAfterMs } from './retry-policy.js';
 import { reparaChamadasSemResposta } from './reparo-historico.js';
+import { vezesJaAplicada } from './edit-match.js';
 import { imagensDaMensagem, janelaDeVisao, tetoDeImagens } from './janela-visao.js';
+import { planoDePoda } from './poda.js';
 import { iconeSvg, poeIcone } from './icons.js';
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026-present the Pofu Code Studio authors. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See /LICENSE and /NOTICE.
 // Source: https://github.com/Dspofu/Pofu-Code-Studio
 
-import { APP_NAME, MCP_CALL_MS, MCP_TOKENS_ALERTA, MCP_ADIAR_ACIMA_TOKENS, ASSUMED_CTX_WHEN_UNKNOWN, CABECALHO_INSTRUCOES, CONTINUE_PROMPT, CABECALHO_SKILLS, CHARS_PER_TOKEN, CLIP_MIN_CHARS, DEFAULT_SETTINGS, SKILL_MAX_CHARS, CONTEXT_MARGIN_TOKENS, HISTORY_MIN_FRACTION, KEEP_RECENT_TOOL_RESULTS, PODA_FOLGA, LIMIAR_CONTEXTO_FRIO, LIMIAR_CONVERSA_LONGA, MAX_EMPTY_RETRIES, MAX_LOOP_ITERATIONS, MAX_REQUEST_RETRIES, MAX_SUBAGENT_TURNS, MAX_RECENT_PATHS, MAX_REASONING_DOM_CHARS, MAX_VISION_IMAGES, VISAO_TETO_IMAGENS, VISAO_FRACAO_CONTEXTO, TOKENS_POR_IMAGEM,MODEL_DISCOVERY_TIMEOUT_MS, RESPONSE_WAIT_NOTICE_MS, readCharBudget, READ_OUTLINE_MIN_CHARS, RESPOSTA_MAX_FRACAO, SERVIDOR_PARADO_MS, system_prompt, THINK_LEVELS } from "./constants.js";
+import { APP_NAME, MCP_CALL_MS, MCP_TOKENS_ALERTA, MCP_ADIAR_ACIMA_TOKENS, ASSUMED_CTX_WHEN_UNKNOWN, CABECALHO_INSTRUCOES, CONTINUE_PROMPT, NOTA_DURANTE_EXECUCAO, CABECALHO_SKILLS, CHARS_PER_TOKEN, CLIP_MIN_CHARS, DEFAULT_SETTINGS, SKILL_MAX_CHARS, CONTEXT_MARGIN_TOKENS, HISTORY_MIN_FRACTION, KEEP_RECENT_TOOL_RESULTS, PODA_FOLGA, PODA_SALTO_MIN, LIMIAR_CONTEXTO_FRIO, LIMIAR_CONVERSA_LONGA, MAX_EMPTY_RETRIES, MAX_LOOP_ITERATIONS, MAX_REQUEST_RETRIES, MAX_SUBAGENT_TURNS, MAX_RECENT_PATHS, MAX_REASONING_DOM_CHARS, MAX_VISION_IMAGES, VISAO_TETO_IMAGENS, VISAO_FRACAO_CONTEXTO, TOKENS_POR_IMAGEM,MODEL_DISCOVERY_TIMEOUT_MS, RESPONSE_WAIT_NOTICE_MS, readCharBudget, READ_OUTLINE_MIN_CHARS, RESPOSTA_MAX_FRACAO, SERVIDOR_PARADO_MS, system_prompt, THINK_LEVELS } from "./constants.js";
 
 // A UI é DOM imperativo puro: quase tudo é buscado por id e usado logo em seguida como
 // campo (.value, .checked, .disabled). Tipar cada busca no ponto de uso daria uma centena
@@ -143,13 +145,14 @@ function renderFila() {
 
 // Passa a fila para o histórico do chat. Só é chamada na virada de turno; devolve quantas
 // mensagens entraram para quem precisa reagir (reiniciar a trava de iterações, persistir).
-function drenaFila(chat) {
+function drenaFila(chat, duranteExecucao = false) {
   if (!filaMensagens.length || !chat) return 0;
   const lote = filaMensagens;
   filaMensagens = [];
   renderFila();
   for (const m of lote) {
     const msg: ChatMessage = { role: 'user', content: m.content };
+    if (duranteExecucao) msg.duranteExecucao = true;
     if (m.attachments && m.attachments.length) msg.attachments = m.attachments;
     chat.messages.push(msg);
     renderUserMessage(m.content, m.attachments, chat.messages.length - 1);
@@ -1997,6 +2000,7 @@ const ERROS_NA_TELA: Array<[RegExp, (m: RegExpMatchArray) => string]> = [
   [/^The snippet appears (\d+) times/i,
     m => `↷ O trecho aparece ${m[1]} vezes no arquivo — o agente precisa de mais contexto para escolher.`],
   [/^old_text and new_text are identical/i, () => '↷ Nada a fazer: o trecho novo é igual ao antigo.'],
+  [/^new_text is the same as old_text except/i, () => '↷ Edição sem mudança: o trecho novo só difere do antigo na quebra de linha do fim — nada foi gravado.'],
   [/^Empty old_text/i, () => '↷ Edição sem trecho de busca.'],
   [/^Empty query/i, () => '↷ Busca sem termo.'],
   [/^Loop detected/i, () => '↷ Mesma chamada, mesmo resultado, de novo — bloqueada para o agente mudar de abordagem.'],
@@ -2122,7 +2126,11 @@ function summarizeToolResult(name, resultStr) {
       const temContagem = Number.isFinite(data.linesAfter) && Number.isFinite(data.linesBefore);
       const delta = temContagem ? data.linesAfter - data.linesBefore : 0;
       const saldo = delta === 0 ? '' : `  (${delta > 0 ? '+' : ''}${delta} linha${Math.abs(delta) > 1 ? 's' : ''})`;
-      return `✓ Editado · ${onde}${saldo}${data.matched_ignoring_whitespace ? ' · casou ignorando espaços' : ''}`;
+      const avisos = [
+        data.whitespace_only ? '↷ Só mudou espaço em branco, não o código.' : '',
+        data.repeated_edit ? `↷ Esta mesma edição já tinha sido aplicada ${data.repeated_edit.match(/(\d+) times/)?.[1] || 'várias'} vezes nesta conversa.` : ''
+      ].filter(Boolean);
+      return [`✓ Editado · ${onde}${saldo}${data.matched_ignoring_whitespace ? ' · casou ignorando espaços' : ''}`, ...avisos].join('\n');
     }
     case 'ask_user': {
       if (!data.answered) return '↷ pergunta pulada';
@@ -4099,6 +4107,11 @@ async function runTool(name, args, workspace, toolCallId = '', execution?: ToolE
       // mas se ele já tinha lido, o mtime novo é obra dele — senão a trava acusaria a própria edição.
       const chave = chaveArquivo(alvo);
       if (res.success && arquivosLidos.has(chave)) arquivosLidos.set(chave, res.mtimeMs);
+      // A trava de looping não pega o vaivém de edição (cada volta muda linhas, PID e a URL
+      // do print, e editar conta como efeito colateral): o aviso vem no próprio resultado.
+      const chat = execution ? null : activeChat();
+      const vezes = res.success && chat ? vezesJaAplicada(chat.messages, args) : 0;
+      if (vezes >= 2) res.repeated_edit = `You already applied this exact edit ${vezes} times in this conversation; something keeps undoing it, or it is not what fixes the problem. Stop repeating it: re-read the current code and the last result, then change the approach or tell the user what is blocking you.`;
       return comAlteracao(res, args.filename);
     }
     if (name === 'ask_user') {
@@ -4999,7 +5012,7 @@ async function agentTurns(chat) {
     // resposta, então o histórico aguenta receber as mensagens que o usuário escreveu
     // durante a geração. Instrução nova zera a trava de iterações — o limite existe para
     // barrar o agente em looping sozinho, não a conversa que o usuário está conduzindo.
-    if (drenaFila(chat)) { iterations = 0; trava.novaInstrucao(); await persist(); }
+    if (drenaFila(chat, true)) { iterations = 0; trava.novaInstrucao(); await persist(); }
     iterations++;
     toolset = activeTools(chat);
     ultimoToolsChars = JSON.stringify(toolset).length;
@@ -5455,8 +5468,9 @@ function historyResultNotice(message) {
   return JSON.stringify({ compacted: true, result_id: `history:${message.tool_call_id}`, note: 'Use read_tool_result to retrieve this original tool output from the chat history. Do not repeat the original action.' });
 }
 
-// Decide o que substituir nos resultados de ferramenta para o payload caber no contexto.
-// Devolve índice -> novo conteúdo. A mensagem NUNCA é removida: um tool_call sem o 'tool'
+// Decide o que encurtar para o payload caber no contexto: resultados de ferramenta e o código
+// das chamadas antigas. Devolve índice -> conteúdo novo (tool) ou chamadas encurtadas
+// (assistant). A mensagem NUNCA é removida: um tool_call sem o 'tool'
 // correspondente faz o servidor recusar a requisição inteira. E vale só para o que é
 // ENVIADO — o histórico salvo continua completo, na tela e ao reabrir o chat.
 function compactToolResults(messages) {
@@ -5471,56 +5485,9 @@ function compactToolResults(messages) {
   const capUsuario = Number(state.settings.historyCap) || 0;
   const teto = capUsuario > 0 ? Math.min(tokensHistorico, capUsuario) : tokensHistorico;
   const orcamento = Math.floor(teto * charsPorToken() * apertoPoda);
-  // A poda DISPARA no orçamento, mas desce até o alvo de uma vez — ver PODA_FOLGA: parar no
-  // mínimo que cabe faz o turno seguinte podar mais um pedaço, e cada poda muda o prefixo
-  // que o cache do servidor (e o desconto das APIs pagas) reaproveitaria.
-  const alvo = Math.floor(orcamento * PODA_FOLGA);
-
-  // Estimativa do peso REAL da mensagem no corpo da requisição: contar só o content
-  // subestima bastante, porque os argumentos do tool_call e as chaves do JSON também
-  // ocupam contexto — e aí a poda para cedo demais e o payload passa do orçamento.
-  const tamanho = (m) => {
-    let n = 80; // role, tool_call_id, name e a estrutura do objeto JSON
-    if (typeof m.content === 'string') n += m.content.length;
-    for (const a of (m.attachments || [])) n += (a.content || '').length + 60;
-    for (const tc of (m.tool_calls || [])) {
-      const f = tc.function || {};
-      n += 70 + (f.arguments || '').length + (f.name || '').length;
-    }
-    return n;
-  };
-
-  let total = 0;
-  for (const m of messages) total += tamanho(m);
-  const subs = new Map();
-
-  const encurta = (i) => {
-    if (messages[i].role !== 'tool' || subs.has(i)) return false;
-    const notice = historyResultNotice(messages[i]);
-    const ganho = tamanho(messages[i]) - notice.length;
-    if (ganho <= 0) return false;                      // resultado curto: podar não compensa
-    total -= ganho;
-    subs.set(i, notice);
-    return true;
-  };
-
-  // Os KEEP_RECENT_TOOL_RESULTS últimos resultados nunca viram aviso: são o que o agente
-  // acabou de fazer, e sem eles ele repete as chamadas em looping. `limite` é onde a poda
-  // por marca precisa parar.
-  const recentes = [];
-  for (let i = messages.length - 1; i >= 0 && recentes.length < KEEP_RECENT_TOOL_RESULTS; i--) {
-    if (messages[i].role === 'tool') recentes.push(i);
-  }
-  const limite = recentes.length ? Math.min(...recentes) : messages.length;
-
-  // Duas marcas, mesma semântica: tudo ANTES delas vai encurtado, caiba ou não no orçamento.
-  // A manual é o botão "Compactar"; a automática é a memória desta função — sem ela, cada
-  // turno recalcularia o corte do zero e a fronteira andaria alguns tokens por requisição,
-  // mudando o prefixo toda vez. Prefixo estável é o que o cache do servidor (e o desconto
-  // de token em cache das APIs pagas) reaproveita: medido nas conversas reais, a marca
-  // derruba as requisições que quebram o cache de ~160 em 270 para meia dúzia.
-  // O `limite` protege as recentes até de uma marca velha, sobrevivente de um histórico
-  // mais longo (o usuário editou uma mensagem e o resto foi descartado).
+  // A poda DISPARA no orçamento, mas desce até o alvo de uma vez — ver PODA_FOLGA e
+  // src/poda.ts: parar no mínimo que cabe faz o turno seguinte podar mais um pedaço, e cada
+  // poda muda o prefixo que o cache do servidor reaproveitaria.
   const chat = activeChat();
   // Marca além do fim só existe em chat truncado antes do truncaHistorico existir. Não dá
   // para saber onde foi o corte, então a poda recomeça do zero: uma quebra de cache, em vez
@@ -5529,34 +5496,14 @@ function compactToolResults(messages) {
     chat.podaManualAte = 0;
     chat.podaAutoAte = 0;
   }
-  const manual = Math.min((chat && chat.podaManualAte) || 0, messages.length);
-  const auto = Math.min((chat && chat.podaAutoAte) || 0, limite);
-  let marca = Math.max(manual, auto);
-  for (let i = 0; i < Math.min(marca, messages.length); i++) encurta(i);
-
-  if (total <= orcamento) return subs;
-
-  // Precisa podar mais: a marca automática AVANÇA — do mais antigo para o mais novo, e de
-  // uma vez até o alvo (ver PODA_FOLGA), para não voltar aqui no turno seguinte.
-  for (let i = marca; i < limite && total > alvo; i++) {
-    if (encurta(i)) marca = i + 1;
-  }
-  // Guardada dentro do `limite`: a marca não pode crescer a ponto de comer, no turno
-  // seguinte, os resultados recentes — nem herdar um corte manual que passou dela.
-  if (chat) chat.podaAutoAte = Math.min(Math.max(auto, marca), limite);
-
-  if (total <= orcamento) return subs;
-
-  // Reduz primeiro os resultados mais antigos, preservando a leitura recém-recebida.
-  // O conteúdo original continua no histórico e pode ser consultado sem reexecutar.
-  for (const i of [...recentes].reverse()) {
-    if (total <= orcamento) break;
-    const c = messages[i].content;
-    if (typeof c !== 'string' || c.length <= CLIP_MIN_CHARS) continue;
-    const notice = historyResultNotice(messages[i]);
-    subs.set(i, notice);
-    total -= c.length - notice.length;
-  }
+  const { subs, auto } = planoDePoda(messages, {
+    orcamento, alvo: Math.floor(orcamento * PODA_FOLGA),
+    manual: Math.min((chat && chat.podaManualAte) || 0, messages.length),
+    auto: (chat && chat.podaAutoAte) || 0,
+    manterRecentes: KEEP_RECENT_TOOL_RESULTS, cortaMin: CLIP_MIN_CHARS,
+    saltoMin: Math.floor(orcamento * PODA_SALTO_MIN), aviso: historyResultNotice
+  });
+  if (chat) chat.podaAutoAte = auto;
   return subs;
 }
 
@@ -5576,7 +5523,8 @@ function toApiMessages(messages) {
   }
   ultimaPoda = compactados.size;
   return messages.map((m, i) => {
-    if (compactados.has(i)) return { role: 'tool', tool_call_id: m.tool_call_id, name: m.name, content: compactados.get(i) };
+    const podado = compactados.get(i);
+    if (typeof podado === 'string') return { role: 'tool', tool_call_id: m.tool_call_id, name: m.name, content: podado };
     const copy: ChatMessage = { role: m.role };
     if (m.role === 'user' && m.attachments && m.attachments.length) {
       // Imagem anexada vai como PIXEL quando o modelo é multimodal — antes só o nome e o
@@ -5601,7 +5549,11 @@ function toApiMessages(messages) {
     } else if (m.content !== undefined) {
       copy.content = m.content;
     }
-    if (m.tool_calls) copy.tool_calls = sanitizeToolCalls(m.tool_calls);
+    if (m.role === 'user' && m.duranteExecucao) {
+      if (typeof copy.content === 'string') copy.content += '\n\n' + NOTA_DURANTE_EXECUCAO;
+      else if (Array.isArray(copy.content) && copy.content[0]?.type === 'text') copy.content[0].text += '\n\n' + NOTA_DURANTE_EXECUCAO;
+    }
+    if (m.tool_calls) copy.tool_calls = sanitizeToolCalls(Array.isArray(podado) ? podado : m.tool_calls);
     if (m.tool_call_id) copy.tool_call_id = m.tool_call_id;
     if (m.name) copy.name = m.name;
     return copy;

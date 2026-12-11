@@ -857,6 +857,14 @@ async function main() {
     assert.equal(reparaIconeDoAtalho(shell, outro, process.execPath), 'alheio');
     assert.equal(reparaIconeDoAtalho(shell, join(profile, 'nao-existe.lnk'), process.execPath), 'ausente');
   });
+  await check('mensagem enviada durante a execução vai ao modelo com a nota de responder primeiro', async () => {
+    const r = await js(`import('./out/renderer.js').then(m => {
+      const api = m.toApiMessages([{ role: 'user', content: 'faz o jogo' }, { role: 'user', content: 'oq vc ta fazendo?', duranteExecucao: true }]);
+      return api.map(x => x.content);
+    })`);
+    assert.equal(r[0], 'faz o jogo');
+    assert.match(r[1], /^oq vc ta fazendo\?\n\n\[System: The user sent this message while you were working/);
+  });
   await check('compactação preserva resultado recente e o histórico original', async () => {
     const result = await js(`import('./out/renderer.js').then(m => {
       const messages = Array.from({length: 6}, (_, i) => ({role:'tool', tool_call_id:'t'+i, content:'a'.repeat(i===5?70000:90000)}));

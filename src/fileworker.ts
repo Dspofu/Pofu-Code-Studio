@@ -476,6 +476,9 @@ function opEditFile(args) {
     const nada = lote ? ' No edit from this call was applied; resend the whole batch after fixing it.' : '';
     if (f.kind === 'empty') return { success: false, error: `${qual}Empty old_text. Provide the exact snippet to replace (use write_file to create a new file).` + nada };
     if (f.kind === 'identical') return { success: false, error: `${qual}old_text and new_text are identical — nothing to do.` + nada };
+    if (f.kind === 'trailing_only') return { success: false,
+      error: `${qual}new_text is the same as old_text except for trailing whitespace/line breaks — nothing was changed.` + nada,
+      hint: 'Write the actual change in new_text. If the earlier screenshot or test still shows the problem, your previous fix was probably never applied: re-read the code before editing. To change only trailing whitespace, include the following line in both texts.' };
     if (f.kind === 'ambiguous' || f.kind === 'ambiguous_fuzzy') return {
       success: false, occurrences: f.count, lines: f.lines,
       error: `${qual}The snippet appears ${f.count} times in ${filePath}` + (f.kind === 'ambiguous_fuzzy' ? ' (ignoring whitespace).' : '.'),
@@ -506,6 +509,7 @@ function opEditFile(args) {
   // Casamento que ignorou espaço é dito ao modelo: o texto que ele "lembra" daquele trecho
   // não é o que está no arquivo, e a próxima edição ali deve partir do que foi gravado.
   const tolerante = r.applied.filter(a => a.strategy !== 'exact' && a.strategy !== 'crlf');
+  const soEspaco = r.applied.filter(a => a.soEspaco).length;
   return {
     success: true,
     replacements: r.applied.reduce((n, a) => n + a.count, 0),
@@ -513,6 +517,8 @@ function opEditFile(args) {
     ...(lote ? { edits_applied: r.applied.length, lines_edited: r.applied.map(a => a.line) } : {}),
     ...(tolerante.length ? { matched_ignoring_whitespace: true,
       note: 'old_text matched after normalizing whitespace/indentation/quotes; new_text was re-indented to the file. Copy exact text from the file for later edits here.' } : {}),
+    ...(soEspaco ? { whitespace_only: true,
+      warning: `${soEspaco === r.applied.length ? 'This edit' : `${soEspaco} of these edits`} changed only whitespace, not code. If you meant to change behavior, new_text must contain that change.` } : {}),
     linesBefore: original.split('\n').length,
     linesAfter: updated.split('\n').length,
     mtimeMs: mtimeDe(filePath),

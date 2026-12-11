@@ -185,6 +185,16 @@ que a ausência dele.
   pedido. Semelhança serve ao `editDiagnostics`, que mostra o candidato sem escrever. O
   motivo de existir a tolerância: sem ela, um espaço de diferença custava "trecho não
   encontrado → reler o arquivo inteiro → tentar de novo", uma leitura completa em tokens.
+- **Edição que não muda nada é recusada, e a repetida vem com aviso**: o Qwen com contexto
+  longo (252k tokens, raciocínio Máximo) planejava a correção no raciocínio e escrevia no
+  `new_text` o trecho antigo sem a quebra de linha do fim. O app gravava, respondia `success`
+  e apagava uma quebra; ele tirava print, via a tela igual e repetia. Numa conversa real de
+  822 mensagens, 120 de 198 edições só mexiam em espaço (91 delas, só a quebra do fim) e uma
+  mesma edição foi aplicada 51 vezes. A trava de looping não pegava: cada volta mudava
+  `linesBefore`, PID e o `?v=` da URL do print, e editar é efeito colateral. Agora
+  `trailing_only` (`applyEdit`) recusa sem gravar; espaço mudado no meio grava (indentação é
+  legítima) com `whitespace_only` + `warning`; e `vezesJaAplicada` conta, pelo histórico do
+  chat, a mesma edição já aplicada — a partir de 2 o resultado leva `repeated_edit`.
 - **Lote do `edit_file` (`edits`) é tudo ou nada**: as trocas rodam em ordem, cada uma sobre o
   resultado da anterior, e qualquer falha devolve `edits[i]: …` sem gravar nada — por isso o
   erro manda reenviar o lote inteiro. O diagnóstico de "não encontrado" é feito contra o
@@ -371,9 +381,18 @@ que a ausência dele.
   catastrófico. Numa sessão longa com teto sensato (64k) a mesma tarefa custou 19% menos que
   sem teto. Cuidado com o número simulado: replay de conversa gravada NÃO modela o agente
   mudando de comportamento, e foi por isso que a primeira estimativa (-50%) ficou otimista.
-  Limite conhecido: mensagens do ASSISTENTE não são podadas (só as `tool`), então o
-  `content` e os argumentos de `tool_call` — o conteúdo de um `write_file`, por exemplo —
-  formam um piso que a poda não alcança; nas conversas medidas esse piso chegou a 59k tokens.
+  **O código das chamadas antigas também é podado** (`src/poda.ts`): antes da marca, todo
+  argumento de `tool_call` com mais de `ARG_LONGO` caracteres vira o começo dele + "omitted",
+  sempre em JSON válido (o template do servidor faz o parse). Era um piso intocável: numa
+  conversa de 625 mensagens montando um carro pelo MCP do Blender, 366 mil caracteres de
+  Python contra 78 mil de resultados, e a poda nunca chegava ao alvo. As chamadas dos
+  resultados recentes ficam inteiras — o modelo precisa do código que acabou de rodar para
+  corrigir o erro dele. O `content` do assistente continua de fora.
+  **A marca só anda se o salto valer** (`PODA_SALTO_MIN`): sem chegar ao alvo, ela andava a
+  cada turno encurtando um resultado de 200 caracteres uns 12 passos atrás. Num modelo
+  HÍBRIDO (o Qwen do pofuserver), mudar qualquer coisa antes do último turno reprocessa a
+  conversa INTEIRA: 0% de cache e 89 s até o primeiro token a cada passo. No replay daquela
+  conversa (312 requisições, orçamento estimado), 9–31 quebras de cache viraram 1.
 - **Escrita sem leitura, ou com leitura velha**: `write_file` recusa sobrescrever arquivo
   existente que não está em `arquivosLidos` — e também o que MUDOU em disco depois da leitura
   (usuário editou, formatador rodou, "Desfazer" clicado): o mapa guarda o `mtimeMs` do que o
@@ -628,6 +647,12 @@ que a ausência dele.
   do `while` do `agentTurns`, único ponto em que toda chamada já tem a sua resposta. Entrega
   de mensagem zera `iterations`: a trava existe contra o agente em looping, não contra a
   conversa. Não converta isso em envio imediato.
+  A mensagem entregue assim leva `duranteExecucao` e, só no payload, `NOTA_DURANTE_EXECUCAO`
+  ("answer it first… then continue"). Sem ela, "oq vc ta fazendo?" chegou quatro vezes numa
+  conversa real e o modelo nunca respondeu; no replay daquele trecho, 0/3 sem a nota e 9/12
+  com ela, todas no idioma do usuário (uma variante que dizia "before any tool call" fez uma
+  resposta sair em inglês). `tool_choice: "none"` NÃO serve para forçar: no pofuserver o
+  modelo escreveu o `<tool_call>` como texto cru em 2 de 3.
 - **Continuar de onde parou**: `chat.interrompido` é PESSIMISTA — vira `true` no começo do
   `agentTurns` e só a resposta final completa o desliga; erro, Parar, trava de iterações, corte
   e até o app fechado no meio deixam o botão no fim do chat, inclusive ao reabrir (a marca é

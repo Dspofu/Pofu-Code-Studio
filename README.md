@@ -257,7 +257,7 @@ Em **Instruções do agente**, acrescente regras próprias ao prompt ou importe 
 
 ## Contexto, execução e dados
 
-Arquivos e resultados grandes usam leitura por trecho e referências recuperáveis. A compactação encurta resultados antigos **no envio ao modelo**, preservando o histórico local. **Teto de histórico por requisição** permite limitar o contexto reenviado em APIs pagas. Um teto menor que o necessário pode provocar releituras.
+Arquivos e resultados grandes usam leitura por trecho e referências recuperáveis. A compactação encurta resultados antigos e o código de chamadas antigas **no envio ao modelo**, preservando o histórico local. **Teto de histórico por requisição** permite limitar o contexto reenviado em APIs pagas. Um teto menor que o necessário pode provocar releituras.
 
 O agente consulta a estrutura de arquivos de código grandes antes de ler tudo, evita releituras sem mudanças e interrompe chamadas repetidas com o mesmo resultado. Busca, listagem e saída de terminal usam formatos compactos. As medições dependem do projeto, do modelo e do servidor: em uma sessão documentada, o teto de 64 mil tokens reduziu o uso de prompt em 19%; isso não é uma previsão de economia para qualquer tarefa.
 

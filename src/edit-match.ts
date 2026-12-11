@@ -9,8 +9,8 @@
 
 type Span = { start: number; end: number };
 export type EditOutcome =
-  | { ok: true; content: string; count: number; firstIndex: number; strategy: string }
-  | { ok: false; kind: 'empty' | 'identical' | 'not_found' | 'ambiguous' | 'ambiguous_fuzzy';
+  | { ok: true; content: string; count: number; firstIndex: number; strategy: string; soEspaco?: boolean }
+  | { ok: false; kind: 'empty' | 'identical' | 'trailing_only' | 'not_found' | 'ambiguous' | 'ambiguous_fuzzy';
       count?: number; lines?: number[]; strategy?: string };
 
 const UNICODE: Record<string, string> = {
@@ -89,6 +89,12 @@ export function applyEdit(original: string, oldText: string, newText: string, re
   if (typeof oldText !== 'string' || !oldText.trim()) return { ok: false, kind: 'empty' };
   newText = String(newText ?? '');
   if (oldText === newText) return { ok: false, kind: 'identical' };
+  // O Qwen com contexto longo planeja a mudança no raciocínio e depois copia o trecho antigo
+  // no new_text, só sem a quebra de linha do fim. Gravado, isso respondia success e apagava
+  // uma quebra; ele tirava print, via a tela igual e repetia — 91 vezes numa conversa real,
+  // uma mesma edição 51 vezes. Recusar é o que mostra a ele que nada mudou.
+  if (oldText.trimEnd() === newText.trimEnd()) return { ok: false, kind: 'trailing_only' };
+  const soEspaco = oldText.replace(/\s+/g, '') === newText.replace(/\s+/g, '');
 
   const tentativas: Array<[string, () => Span[], string?]> = [['exact', () => exatos(original, oldText)]];
   if (original.includes('\r\n') && !oldText.includes('\r'))
@@ -123,7 +129,7 @@ export function applyEdit(original: string, oldText: string, newText: string, re
       const troca = naQuebraDo(original, exato || strategy === 'escaped' ? base : reindent(regiao, oldText, base));
       content = content.slice(0, s.start) + troca + content.slice(s.end);
     }
-    return { ok: true, content, count: spans.length, firstIndex: spans[0].start, strategy };
+    return { ok: true, content, count: spans.length, firstIndex: spans[0].start, strategy, ...(soEspaco ? { soEspaco } : {}) };
   }
   return { ok: false, kind: 'not_found' };
 }
@@ -135,13 +141,40 @@ export type EditRequest = { old_text: string; new_text?: string; replace_all?: b
 // chamada a menos é um reenvio a menos do contexto inteiro ao servidor.
 export function applyEdits(original: string, edits: EditRequest[]) {
   let content = original;
-  const applied: Array<{ count: number; line: number; strategy: string }> = [];
+  const applied: Array<{ count: number; line: number; strategy: string; soEspaco?: boolean }> = [];
   for (let i = 0; i < edits.length; i++) {
     const e = edits[i] || ({} as EditRequest);
     const r = applyEdit(content, e.old_text, e.new_text ?? '', !!e.replace_all);
     if (r.ok === false) return { ok: false as const, index: i, failure: r, content };
-    applied.push({ count: r.count, line: linhaDe(r.content, r.firstIndex), strategy: r.strategy });
+    applied.push({ count: r.count, line: linhaDe(r.content, r.firstIndex), strategy: r.strategy, ...(r.soEspaco ? { soEspaco: true } : {}) });
     content = r.content;
   }
   return { ok: true as const, content, applied };
+}
+
+type MsgHistorico = { role: string; content?: unknown; tool_calls?: { id?: string; function?: { name?: string; arguments?: string } }[] | null; tool_call_id?: string };
+
+const assinaturaDaEdicao = (a: any) => {
+  const lista = Array.isArray(a?.edits) && a.edits.length ? a.edits : [a || {}];
+  return JSON.stringify([String(a?.filename || '').replace(/\\/g, '/').toLowerCase(),
+    lista.map(e => [e?.old_text ?? '', e?.new_text ?? '', !!e?.replace_all])]);
+};
+
+// Quantas vezes ESTA mesma edição (arquivo, trechos e textos) já foi aplicada com sucesso
+// na conversa. Gravar de novo o mesmo trecho só "funciona" se alguém o desfez no meio, e
+// numa conversa real era o modelo alternando entre duas versões: uma edição 51 vezes.
+// Vem do histórico, não de memória, para valer também depois de reabrir o chat.
+export function vezesJaAplicada(messages: MsgHistorico[], args: unknown): number {
+  const alvo = assinaturaDaEdicao(args);
+  const ok = new Set<string>();
+  for (const m of messages) {
+    if (m.role !== 'tool' || typeof m.content !== 'string' || !m.tool_call_id) continue;
+    if (m.content.includes('"success":true')) ok.add(m.tool_call_id);
+  }
+  let n = 0;
+  for (const m of messages) for (const tc of (m.role === 'assistant' && m.tool_calls) || []) {
+    if (tc?.function?.name !== 'edit_file' || !ok.has(tc.id)) continue;
+    try { if (assinaturaDaEdicao(JSON.parse(tc.function.arguments || '{}')) === alvo) n++; } catch { /* argumento quebrado */ }
+  }
+  return n;
 }

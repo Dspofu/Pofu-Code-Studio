@@ -215,6 +215,10 @@ export const KEEP_RECENT_TOOL_RESULTS = 6;    // resultados recentes que nunca s
 // 270 requisições: podando o mínimo, 117 requisições quebravam o cache e a conta com
 // desconto de cache chegava a DOBRAR; com a folga, 5 quebras e ~50% de economia.
 export const PODA_FOLGA = 0.6;
+// Ganho mínimo, em fração do orçamento, para a marca da poda andar quando nem andando o
+// histórico cabe. Encurtar um resultado de 200 caracteres a cada turno não aliviava nada e
+// quebrava o cache inteiro num modelo híbrido (ver src/poda.ts).
+export const PODA_SALTO_MIN = 0.05;
 // Nem todo servidor informa n_ctx no /v1/models. Sem um palpite, a poda nunca ligaria
 // nesses endpoints e a sessão morreria do jeito antigo; com um valor folgado, ela só
 // entra quando o histórico já está realmente grande.
@@ -318,6 +322,13 @@ export const MAX_EMPTY_RETRIES = 2;
 // O colchete com "System" é o formato do Hermes para esse mesmo pedido: separa a nota do
 // app de algo que o usuário escreveu, e a última frase existe porque uma mensagem em
 // inglês no meio da conversa fazia o modelo trocar de idioma.
+// Vai junto (só no payload) da mensagem que o usuário mandou com o agente trabalhando. Sem
+// ela, numa conversa real com raciocínio Máximo, "oq vc ta fazendo?" chegou quatro vezes e o
+// modelo nunca respondeu: seguiu editando, porque a mensagem cai no meio da tarefa e parece
+// só mais contexto. Mesmo formato e mesma ordem de idioma do CONTINUE_PROMPT.
+export const NOTA_DURANTE_EXECUCAO = '[System: The user sent this message while you were working. ' +
+  'Answer it first, in a short message to the user, then continue the task only if it still applies. ' +
+  'Keep replying in the language the user has been using.]';
 export const CONTINUE_PROMPT = '[System: Your previous response was interrupted before it finished. ' +
   'Continue the task exactly where it stopped, without restarting or repeating what is already done. ' +
   'Keep replying in the language the user has been using.]';

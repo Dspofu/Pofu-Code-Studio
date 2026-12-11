@@ -219,6 +219,7 @@ interface ChatMessage {
   /** Pedido do botão "Continuar de onde parou": vai ao modelo em inglês e aparece na tela
    *  como marcador, não como bolha do usuário. */
   continuacao?: boolean;
+  duranteExecucao?: boolean;
 }
 
 interface Chat {
