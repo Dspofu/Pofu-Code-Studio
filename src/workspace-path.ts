@@ -17,3 +17,14 @@ export function workspacePath(workspace: string, filename = '') {
   if (compare !== base && !compare.startsWith(base + '/')) throw new Error('Path is outside the current workspace. Use a relative path or an absolute path inside this project.');
   return target;
 }
+
+// O projeto continua sendo a raiz dos caminhos relativos; a pasta livre só vale com caminho
+// absoluto, senão "notas.md" poderia cair em qualquer uma das duas.
+export function caminhoPermitido(workspace: string, filename = '', pastaLivre = '') {
+  try { return workspacePath(workspace, filename); }
+  catch (e) {
+    if (!pastaLivre) throw e;
+    if (/^(?:[a-z]:[\\/]|[\\/])/i.test(filename)) { try { return workspacePath(pastaLivre, filename); } catch { /* fora das duas */ } }
+    throw new Error(`${e.message} Your scratch folder ${pastaLivre} is also allowed, with an absolute path.`);
+  }
+}

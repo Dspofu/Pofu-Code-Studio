@@ -172,6 +172,12 @@
       color: #fca5a5;
     }
 
+    .chat-item .chat-move { padding: 2px 1px; }
+    .chat-item .chat-move:disabled { visibility: hidden; }
+    .chat-item.arrastando { opacity: 0.4; }
+    .chat-item.drop-antes { box-shadow: inset 0 2px 0 var(--accent-2); }
+    .chat-item.drop-depois { box-shadow: inset 0 -2px 0 var(--accent-2); }
+
     .delete-chat-box { width: 420px; }
     .delete-chat-box .confirm-sub { overflow-wrap: anywhere; }
     .btn-danger {
@@ -2832,6 +2838,20 @@
                   <span class="cfg-hint">Impede que uma janela de terminal apareça na tela a cada <code>execute_command</code>. Desligue apenas para acompanhar ao vivo o que o agente está rodando — no Windows a janela do console volta a abrir a cada comando.</span>
                 </div>
                 <label class="switch"><input type="checkbox" id="check-hide-console"><span class="switch-slider"></span></label>
+              </div>
+              <div class="switch-row">
+                <div class="switch-text">
+                  <span class="switch-title">Pasta livre do agente</span>
+                  <span class="cfg-hint">Uma pasta fora do projeto onde o agente pode criar à vontade o que é descartável: scripts de teste, experimentos, downloads, anotações. Assim isso não suja o seu projeto. Vazio usa uma pasta do próprio app.</span>
+                </div>
+                <label class="switch"><input type="checkbox" id="check-free-dir"><span class="switch-slider"></span></label>
+              </div>
+              <div class="config-group">
+                <div style="display:flex;gap:8px;align-items:center;">
+                  <input type="text" id="input-free-dir" placeholder="vazio = pasta automática do app" aria-label="Caminho da pasta livre do agente" style="flex:1;min-width:0;">
+                  <button id="btn-free-dir-choose" class="btn-icon" type="button" style="font-size:0.75rem;padding:8px 12px;white-space:nowrap;">Escolher…</button>
+                  <button id="btn-free-dir-open" class="btn-icon" type="button" style="font-size:0.75rem;padding:8px 12px;white-space:nowrap;">Abrir</button>
+                </div>
               </div>
               <div class="config-group">
                 <label for="input-cmdtimeout">Timeout de comando (segundos)</label>

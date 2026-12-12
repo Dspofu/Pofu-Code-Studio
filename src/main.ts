@@ -20,6 +20,7 @@ import packageJson from '../package.json' with { type: "json" };
 import { McpServidor, textoDoResultado, type McpConfig } from './mcp.js';
 import { McpOAuth } from './mcp-oauth.js';
 import { reparaIconeDoAtalho } from './atalho-windows.js';
+import { normalizaPassos, instantesDosQuadros, descrevePasso, PASSOS_TOTAL_MS, type Passo } from './passos-captura.js';
 import { ConsumptionStore } from './consumption-store.js';
 import { queryConsumption, type ConsumptionConnection, type ConsumptionPeriod } from './consumption.js';
 import { protectConsumptionKeys, restoreConsumptionKeys } from './consumption-vault.js';
@@ -27,7 +28,7 @@ import { RemoteControl } from './remote-control.js';
 import { baixaInstalador, detectaMetodo, escolheAsset, iniciaInstaladorWindows, instalaPacoteLinux, type AssetRelease } from './updater.js';
 import { DesktopComputer } from './computer.js';
 import { windowsComputer } from './computer-windows.js';
-import { CAPTURE_FRAME_MS, CAPTURE_MAX_PAGE_HEIGHT, CAPTURE_QUIET_MS, CAPTURE_SCRIPT_MS, CAPTURE_SETTLE_MS, CAPTURE_STEP_MS, CAPTURE_TOTAL_MS, COMPUTER_IMAGE_MAX_SIDE } from './constants.js';
+import { CAPTURE_LOOP_MS, CAPTURE_FRAME_MS, CAPTURE_MAX_PAGE_HEIGHT, CAPTURE_QUIET_MS, CAPTURE_SCRIPT_MS, CAPTURE_SETTLE_MS, CAPTURE_STEP_MS, CAPTURE_TOTAL_MS, COMPUTER_IMAGE_MAX_SIDE } from './constants.js';
 import { fileOps, type FileWorkerPool } from './fileworker.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -196,6 +197,25 @@ ipcMain.handle('select-folder', async () => {
     properties: ['openDirectory']
   });
   return result.filePaths[0];
+});
+
+// Pasta onde o agente cria o que é descartável (script de teste, experimento, download) sem
+// sujar o projeto. Fica no userData, e não no %TEMP%: a limpeza automática do Windows apagaria
+// arquivos no meio de uma tarefa.
+ipcMain.handle('free-dir', async (_event, personalizada) => {
+  try {
+    const pasta = resolve(typeof personalizada === 'string' && personalizada.trim() ? personalizada.trim() : join(app.getPath('userData'), 'area-livre'));
+    mkdirSync(pasta, { recursive: true });
+    return { success: true, path: pasta };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+ipcMain.handle('open-folder', async (_event, pasta) => {
+  if (typeof pasta !== 'string' || !pasta || !existsSync(pasta) || !statSync(pasta).isDirectory()) return { success: false, error: 'A pasta não existe.' };
+  const erro = await shell.openPath(pasta);
+  return erro ? { success: false, error: erro } : { success: true };
 });
 
 ipcMain.handle('list-files', async (event, dirPath) => {
@@ -1240,7 +1260,11 @@ function sessaoDeCaptura() {
 const SONDA_DE_ATIVIDADE = `(() => {
   let s = window.__pofuCaptura;
   if (!s) {
-    s = window.__pofuCaptura = { mudou: Date.now(), telas: '', mini: document.createElement('canvas') };
+    s = window.__pofuCaptura = { mudou: Date.now(), telas: '', laco: 0, rafs: 0, rafsVistos: 0, mini: document.createElement('canvas') };
+    // O laço do jogo pede um quadro novo a cada quadro e chama o rAF pelo nome global toda vez:
+    // trocado agora, já conta os próximos pedidos.
+    const raf = window.requestAnimationFrame;
+    window.requestAnimationFrame = function (cb) { s.rafs++; return raf.call(window, cb); };
     s.mini.width = s.mini.height = 16;
     new MutationObserver(() => { s.mudou = Date.now(); })
       .observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
@@ -1251,6 +1275,11 @@ const SONDA_DE_ATIVIDADE = `(() => {
     try { ctx.clearRect(0, 0, 16, 16); ctx.drawImage(c, 0, 0, 16, 16); return ctx.getImageData(0, 0, 16, 16).data.join(','); } catch { return ''; }
   }).join('|');
   const animacoes = document.getAnimations().filter(a => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime)).length;
+  // laco: desde quando, em TODA sonda, houve pedido de quadro ou o canvas mudou (jogo,
+  // animação contínua). Pixel sozinho não basta: o jogo parado na largada redesenha igual.
+  const pediuQuadro = s.rafs !== s.rafsVistos;
+  s.rafsVistos = s.rafs;
+  if (pediuQuadro || telas !== s.telas) s.laco ||= Date.now(); else s.laco = 0;
   if (telas !== s.telas || animacoes || document.fonts?.status === 'loading') { s.telas = telas; s.mudou = Date.now(); }
   let carregando = [...document.querySelectorAll('[aria-busy="true"]')].some(visivel) ? 'aria-busy' : '';
   if (!carregando && document.body) {
@@ -1260,8 +1289,33 @@ const SONDA_DE_ATIVIDADE = `(() => {
       if (t.length < 20 && /^(loading|carregando|cargando)\\b/i.test(t) && n.parentElement && visivel(n.parentElement)) carregando = t;
     }
   }
-  return { paradaHa: Date.now() - s.mudou, animacoes, carregando };
+  return { paradaHa: Date.now() - s.mudou, animacoes, carregando, laco: s.laco ? Date.now() - s.laco : 0 };
 })()`;
+
+// Quadros dos steps numa imagem só, em duas colunas, com o número de cada um no canto: vão ao
+// modelo como UM anexo (a janela de visão conta imagens) e ele pode citar "quadro 3".
+const DIGITOS = ['111101101101111', '010110010010111', '111001111100111', '111001111001111', '101101111001001',
+  '111100111001111', '111100111101111', '111001001001001', '111101111101111', '111101111001111'];
+function montaGrade(imagens: Electron.NativeImage[]): Electron.NativeImage {
+  const celulas = imagens.map(im => im.getSize().width > 640 ? im.resize({ width: 640 }) : im);
+  const w = Math.max(...celulas.map(c => c.getSize().width)), h = Math.max(...celulas.map(c => c.getSize().height));
+  const colunas = celulas.length > 1 ? 2 : 1, linhas = Math.ceil(celulas.length / colunas), vao = 6;
+  const W = colunas * w + (colunas - 1) * vao, H = linhas * h + (linhas - 1) * vao;
+  const buf = Buffer.alloc(W * H * 4, 0x50);
+  const pinta = (x: number, y: number, cor: number) => { const o = (y * W + x) * 4; buf[o] = buf[o + 1] = buf[o + 2] = cor; buf[o + 3] = 255; };
+  celulas.forEach((c, i) => {
+    const { width: cw, height: ch } = c.getSize(), bmp = c.toBitmap();
+    const ox = (i % colunas) * (w + vao), oy = Math.floor(i / colunas) * (h + vao);
+    for (let y = 0; y < ch; y++) bmp.copy(buf, ((oy + y) * W + ox) * 4, y * cw * 4, (y + 1) * cw * 4);
+    const texto = String(i + 1), e = 4;
+    for (let y = 0; y < 5 * e + 8; y++) for (let x = 0; x < texto.length * 4 * e + 8; x++) pinta(ox + x, oy + y, 0);
+    [...texto].forEach((d, k) => {
+      for (let p = 0; p < 15; p++) if (DIGITOS[+d][p] === '1')
+        for (let dy = 0; dy < e; dy++) for (let dx = 0; dx < e; dx++) pinta(ox + 4 + k * 4 * e + (p % 3) * e + dx, oy + 4 + Math.floor(p / 3) * e + dy, 255);
+    });
+  });
+  return nativeImage.createFromBitmap(buf, { width: W, height: H });
+}
 
 // Prepara o print de página inteira. Painel com rolagem INTERNA (html/body a 100% e um <main>
 // com overflow:auto) não tem documento para medir, e o print saía só com a primeira dobra: a
@@ -1449,6 +1503,10 @@ ipcMain.handle('capture-page', async (event, url, opts = {}) => {
   const prazoTotal = prazoDe('POFU_CAPTURE_TOTAL_MS', CAPTURE_TOTAL_MS);
   const prazoAssentar = prazoDe('POFU_CAPTURE_SETTLE_MS', CAPTURE_SETTLE_MS);
   const semQuadro = `The page did not produce a frame to capture within ${prazoQuadro / 1000} s (a script on it is probably stuck).`;
+  const { passos, erro: erroPassos } = normalizaPassos(opts.steps);
+  if (erroPassos) return { success: false, url, error: erroPassos };
+  const ignorados = passos.length && (opts.fullPage || opts.cropSelector) ? 'full_page and crop_selector are ignored with steps: the frames show the viewport.' : '';
+  if (ignorados) opts = { ...opts, fullPage: false, cropSelector: undefined };
 
   const logs = [];
   const rede: RedeDaCaptura = { pendentes: new Map(), ultimaAtividade: Date.now(), httpStatus: null, netErrors: [] };
@@ -1510,7 +1568,7 @@ ipcMain.handle('capture-page', async (event, url, opts = {}) => {
     // Assentou = nenhuma requisição aberta e a página sem mudar há CAPTURE_QUIET_MS, sem
     // indicador de carregamento na tela. Página que não para estoura o teto uma vez só: as
     // esperas seguintes da mesma captura (depois do script, da rolagem) ficam curtas.
-    let limiteAssentar = prazoAssentar, naoAssentou: string;
+    let limiteAssentar = prazoAssentar, naoAssentou: string, emLaco = false;
     const assenta = async () => {
       const fim = Date.now() + limiteAssentar;
       let pagina = null;
@@ -1519,6 +1577,7 @@ ipcMain.handle('capture-page', async (event, url, opts = {}) => {
         if (travada) return;
         const redeParada = rede.pendentes.size === 0 && Date.now() - rede.ultimaAtividade >= CAPTURE_QUIET_MS;
         if (pagina && redeParada && pagina.paradaHa >= CAPTURE_QUIET_MS && !pagina.carregando) { naoAssentou = undefined; return; }
+        if (pagina && redeParada && !pagina.carregando && !pagina.animacoes && pagina.laco >= CAPTURE_LOOP_MS) { naoAssentou = undefined; emLaco = true; return; }
         if (Date.now() >= fim) break;
         await sleep(100); // sonda que falhou (página navegando) também tenta de novo
       }
@@ -1562,7 +1621,12 @@ ipcMain.handle('capture-page', async (event, url, opts = {}) => {
     let scriptResult, scriptError;
     if (opts.script) {
       try {
-        const r = await comPrazo(wc.executeJavaScript(`(async () => { ${opts.script} })()`, true), prazoScript, 'prazo-do-script');
+        // Sem return nem await, roda como está e volta o valor da última expressão: o modelo
+        // escrevia `'s=' + player.s` no fim do script e recebia null. O try mantém let/const
+        // locais (senão colidiriam com as globais da página), preserva esse valor e devolve o erro
+        // como promessa rejeitada — lançado direto, chegava só "Script failed to execute".
+        const cru = !/\b(?:return|await)\b/.test(opts.script);
+        const r = await comPrazo(wc.executeJavaScript(cru ? `try {\n${opts.script}\n} catch (e) { Promise.reject(e) }` : `(async () => { ${opts.script} })()`, true), prazoScript, 'prazo-do-script');
         scriptResult = typeof r === 'string' ? r : JSON.stringify(r ?? null);
       } catch (e) {
         const estourou = String(e && e.message) === 'prazo-do-script';
@@ -1572,6 +1636,72 @@ ipcMain.handle('capture-page', async (event, url, opts = {}) => {
           : String(e && e.message || e).slice(0, 500);
       }
       await assenta(); // o clique costuma disparar requisição e animação
+    }
+
+    const quadros: Electron.NativeImage[] = [], diario: Record<string, unknown>[] = [];
+    let notaPassos = ignorados;
+    if (passos.length) {
+      const t0 = Date.now();
+      const foto = async (legenda: string) => {
+        wc.invalidate();
+        const im = await comPrazo(wc.capturePage(), prazoQuadro / 3, semQuadro).catch(() => null);
+        if (im && !im.isEmpty()) { quadros.push(im); return `${quadros.length}${legenda ? ' ' + legenda : ''}`; }
+        return null;
+      };
+      const tecla = (type: 'keyDown' | 'keyUp', keyCode: string) => wc.sendInputEvent({ type, keyCode });
+      for (const [i, p] of passos.entries()) {
+        if (travada) { notaPassos = `The page stopped responding at step ${i + 1}; the remaining steps did not run.`; break; }
+        if (Date.now() - t0 > PASSOS_TOTAL_MS) { notaPassos = `The steps passed ${PASSOS_TOTAL_MS / 1000} s; steps ${i + 1}+ did not run.`; break; }
+        const linha: Record<string, unknown> = { step: i + 1, did: descrevePasso(p) };
+        diario.push(linha);
+        if (p.click) {
+          const ponto = Array.isArray(p.click) ? { x: p.click[0], y: p.click[1] } : await lePagina(`(() => {
+            const el = document.querySelector(${JSON.stringify(p.click)});
+            if (!el) return null;
+            el.scrollIntoView({ block: 'center', inline: 'center' });
+            const r = el.getBoundingClientRect();
+            return r.width || r.height ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null;
+          })()`, null);
+          if (!ponto) { linha.error = `Element "${p.click}" not found or not visible; the remaining steps did not run.`; break; }
+          const x = Math.round(ponto.x), y = Math.round(ponto.y);
+          wc.sendInputEvent({ type: 'mouseMove', x, y });
+          wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+          wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+        }
+        if (p.type) for (const ch of p.type) wc.sendInputEvent({ type: 'char', keyCode: ch });
+        // Toque sem hold_ms dura 60 ms: o jogo que lê as teclas uma vez por quadro perderia um
+        // keydown e keyup no mesmo quadro.
+        const segura = p.keys ? Math.max(p.hold_ms, 60) : p.hold_ms;
+        const duracao = segura + p.wait_ms, inicio = Date.now();
+        for (const k of p.keys || []) tecla('keyDown', k);
+        const eventos = [
+          ...instantesDosQuadros(duracao, p.frames).map(at => ({ at, quadro: true })),
+          ...(p.keys ? [{ at: segura, quadro: false }] : [])
+        ].sort((a, b) => a.at - b.at || (a.quadro ? -1 : 1));
+        const fotos: string[] = [];
+        let soltou = !p.keys;
+        for (const ev of eventos) {
+          const falta = inicio + ev.at - Date.now();
+          if (falta > 0) await sleep(falta);
+          if (ev.quadro) { const f = await foto(`t=${((Date.now() - t0) / 1000).toFixed(1)}s`); if (f) fotos.push(f); }
+          else { for (const k of [...p.keys].reverse()) tecla('keyUp', k); soltou = true; }
+        }
+        if (!soltou) for (const k of [...p.keys].reverse()) tecla('keyUp', k);
+        const resta = inicio + duracao - Date.now();
+        if (resta > 0) await sleep(resta);
+        if (p.eval) {
+          try {
+            const v = await comPrazo(wc.executeJavaScript(p.eval, true), prazoEtapa, 'prazo-da-pagina');
+            linha.value = typeof v === 'string' ? v.slice(0, 500) : JSON.stringify(v ?? null)?.slice(0, 500);
+          } catch (e) {
+            if (String(e?.message) === 'prazo-da-pagina') travada = true;
+            linha.value = `Error: ${String(e?.message || e).slice(0, 200)}`;
+          }
+        }
+        if (fotos.length) linha.frames = fotos.map(f => +f.split(' ')[0]);
+        linha.t = `${((Date.now() - t0) / 1000).toFixed(1)}s`;
+        if (fotos.length < p.frames) linha.frames_missed = p.frames - fotos.length;
+      }
     }
 
     // O print além da janela é feito sem a barra de rolagem, e a página se reorganiza com 15 px
@@ -1647,6 +1777,8 @@ ipcMain.handle('capture-page', async (event, url, opts = {}) => {
       notas.horizontal_overflow = `Content is ${medida.conteudo} px wide in a ${medida.largura} px viewport: the page scrolls sideways and the screenshot shows only the left part.`;
     }
     if (naoAssentou) notas.not_settled = naoAssentou;
+    if (emLaco) notas.animation_loop = 'The page redraws every frame (game or animation loop), so the page never stops changing; it was captured without waiting for that. To check behavior over time (movement, controls), use steps with key/hold_ms and frames.';
+    if (notaPassos) notas.steps_note = notaPassos;
     if (travada && opts.fullPage && !clip) notas.capture_warning = 'The page stopped responding before it could be measured — this is the first fold, NOT the whole page. Capture again.';
 
     // O Windows não deixa a janela passar do tamanho da tela: height: 2000 parava em 1392 num
@@ -1692,7 +1824,7 @@ ipcMain.handle('capture-page', async (event, url, opts = {}) => {
       }
       return comQuadro(() => wc.capturePage());
     };
-    const image = await fotografa();
+    const image = quadros.length ? montaGrade(quadros) : await fotografa();
     if (image.isEmpty()) return { success: false, error: 'The capture came out empty (the page never rendered).' };
 
     const file = join(shotsDir(), `shot-${Date.now()}.png`);
@@ -1710,6 +1842,7 @@ ipcMain.handle('capture-page', async (event, url, opts = {}) => {
       width: size.width, height: size.height,
       dataUrl: 'data:image/png;base64,' + forModel.toPNG().toString('base64'),
       console: logs, netErrors: rede.netErrors, text, selectorFound, scriptResult, scriptError, notas,
+      passos: diario.length ? diario : undefined, quadros: quadros.length || undefined,
       recorte: recortada ? opts.cropSelector : undefined, recorteFalhou: recorteFalhou || undefined
     };
   };

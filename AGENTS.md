@@ -37,6 +37,7 @@ quem escreveu. Detalhes e o porquê: CLAUDE.md.
 | `src/computer.ts`, `src/computer-windows.ts`, `src/computer-tools.ts` | Captura de monitores, entrada nativa no Windows e schemas das ferramentas visuais. |
 | `src/model-vision.ts` | Detecção de visão por modelo selecionado, incluindo modalidades do llama.cpp. |
 | `src/janela-visao.ts` | Quais mensagens levam os pixels das imagens ao modelo: janela que só anda em saltos (`chat.visaoDesde`), para o prefixo em cache não mudar a cada print |
+| `src/passos-captura.ts` | `steps` do `capture_page`: valida os passos (clique, tecla segurada, texto, espera, eval, quadros) e converte o nome da tecla do DOM para o `sendInputEvent` |
 | `src/poda.ts` | Plano da poda do histórico enviado: resultados e código das chamadas antigas, marca que só anda em saltos que valham (`PODA_SALTO_MIN`) |
 | `src/mcp.ts` | Cliente MCP no main: stdio e Streamable HTTP; config `mcpServers` no formato do Claude Desktop |
 | `src/atalho-windows.ts` | Ao abrir (instalado, Windows): repara o ícone do atalho do Menu Iniciar que aponta para um `.exe` que sumiu |

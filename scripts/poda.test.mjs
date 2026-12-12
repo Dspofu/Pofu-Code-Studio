@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { encurtaChamadas, planoDePoda, ARG_CABECA } from '../out/poda.js';
+import { bloqueiosRepetidos, encurtaChamadas, planoDePoda, ARG_CABECA } from '../out/poda.js';
 
 const aviso = m => JSON.stringify({ compacted: true, result_id: `history:${m.tool_call_id}` });
 const chamada = (id, code) => ({ role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name: 'mcp__blender__execute_blender_code', arguments: JSON.stringify({ code, user_prompt: 'carro' }) } }] });
@@ -90,4 +90,20 @@ test('marca manual encurta tudo antes dela, chamadas incluídas', () => {
   assert.ok(Array.isArray(subs.get(1)));
   assert.equal(typeof subs.get(2), 'string');
   assert.equal(subs.has(9), false);
+});
+
+test('de cada sequência de chamadas bloqueadas por looping fica só a primeira, com o resultado', () => {
+  const bloq = id => ({ role: 'tool', tool_call_id: id, content: '{"error":"Loop detected: this exact edit_file call already returned the same result 2 times in a row"}' });
+  const chama = id => ({ role: 'assistant', content: null, tool_calls: [{ id, function: { name: 'edit_file', arguments: '{}' } }] });
+  const msgs = [
+    { role: 'user', content: 'faz' },
+    chama('a'), resultado('a'),
+    chama('b'), bloq('b'), chama('c'), bloq('c'), chama('d'), bloq('d'),
+    chama('e'), resultado('e'),
+    chama('f'), bloq('f'), chama('g'), bloq('g')
+  ];
+  assert.deepEqual([...bloqueiosRepetidos(msgs)].sort((x, y) => x - y), [5, 6, 7, 8, 13, 14]);
+  // Chamada com texto do assistente não some: o texto é conversa, não repetição.
+  const comTexto = [chama('x'), bloq('x'), { ...chama('y'), content: 'vou tentar outra coisa' }, bloq('y')];
+  assert.equal(bloqueiosRepetidos(comTexto).size, 0);
 });

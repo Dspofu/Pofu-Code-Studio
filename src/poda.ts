@@ -156,3 +156,32 @@ export function planoDePoda(messages: MsgPoda[], o: OpcoesPoda): PlanoPoda {
   }
   return { subs, auto: novaAuto };
 }
+
+const bloqueado = (m: MsgPoda | undefined) => !!m && m.role === 'tool' && typeof m.content === 'string' && m.content.startsWith('{"error":"Loop detected');
+
+// Índices que saem do payload: de cada sequência de respostas bloqueadas pela trava de
+// looping, fica só a primeira (chamada + resultado). O resto é a mesma chamada e o mesmo
+// "Loop detected" repetidos — numa conversa real, 460 pares, mais de 100 mil tokens que só
+// reforçavam o atrator: o modelo via a mesma resposta 460 vezes e gerava a 461ª. Tirar o par
+// inteiro mantém cada tool_call com o seu resultado; e como a PRIMEIRA fica, o prefixo já
+// enviado não muda quando chega mais uma bloqueada.
+export function bloqueiosRepetidos(messages: MsgPoda[]): Set<number> {
+  const fora = new Set<number>();
+  let emSequencia = false;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role !== 'assistant' || !m.tool_calls?.length) {
+      if (m.role !== 'tool') emSequencia = false;
+      continue;
+    }
+    const n = m.tool_calls.length;
+    const resultados = messages.slice(i + 1, i + 1 + n);
+    const todoBloqueado = resultados.length === n && resultados.every(bloqueado)
+      && !(typeof m.content === 'string' && m.content.trim());
+    if (!todoBloqueado) { emSequencia = false; continue; }
+    if (emSequencia) for (let k = i; k <= i + n; k++) fora.add(k);
+    emSequencia = true;
+    i += n;
+  }
+  return fora;
+}

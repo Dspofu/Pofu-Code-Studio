@@ -11,6 +11,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 const api: ElectronAPI = {
   selectFolder: () => ipcRenderer.invoke('select-folder'),
+  freeDir: (personalizada) => ipcRenderer.invoke('free-dir', personalizada),
+  openFolder: (pasta) => ipcRenderer.invoke('open-folder', pasta),
   listFiles: (dirPath) => ipcRenderer.invoke('list-files', dirPath),
   listTree: (rootPath) => ipcRenderer.invoke('list-tree', rootPath),
   outline: (target, opts) => ipcRenderer.invoke('outline', target, opts),

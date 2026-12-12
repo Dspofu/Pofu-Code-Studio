@@ -76,6 +76,7 @@ const server = createServer((req, res) => {
   if (req.url === '/hero') return pagina(res, '<style>body{margin:0}</style><header style="height:100vh;background:#036">HERO</header><section style="height:600px;background:#c00">SECAO</section>');
   if (req.url === '/painel') return pagina(res, '<style>html,body{height:100%;margin:0;overflow:hidden}</style><main style="height:100%;overflow:auto"><div style="height:2000px">PAINEL</div></main>');
   if (req.url === '/sem-fim') return pagina(res, '<p>Loading...</p>');
+  if (req.url === '/jogo') return pagina(res, '<style>body{margin:0;background:#111;color:#fff}</style><div id="hud">0 km/h</div><canvas id="c" width="400" height="200"></canvas><script>let teclas={};window.x=20;addEventListener("keydown",e=>teclas[e.key]=true);addEventListener("keyup",e=>teclas[e.key]=false);const g=c.getContext("2d");(function f(){if(teclas.ArrowRight)x+=3;g.fillStyle="#222";g.fillRect(0,0,400,200);g.fillStyle="#e33";g.fillRect(x,90,20,20);hud.textContent=Math.round(performance.now())+" ms";requestAnimationFrame(f)})();</script>');
   // Recortes que saíam errados: elemento mais alto que o log com rolagem própria (o cabeçalho
   // vinha por cima), barra fixa sobre elemento maior que a janela e lateral fixa na página inteira.
   if (req.url === '/chat') return pagina(res, '<style>html,body{height:100%;margin:0}body{display:flex;flex-direction:column}header{height:58px;background:#036;flex:none}#log{flex:1;overflow:auto;min-height:0}footer{height:90px;background:#060;flex:none}</style><header></header><div id="log"><p style="height:240px;margin:0"></p><div id="msg" style="background:#f0f;width:500px;height:1500px;margin-left:60px"></div><p style="height:240px;margin:0"></p></div><footer></footer>');
@@ -321,6 +322,48 @@ async function main() {
     assert.match(resultados[2], /^\{"error":"Loop detected/);
     const texto = await js(`document.getElementById('chat-box').textContent`);
     assert.match(texto, /cache 90%/); assert.match(texto, /leitura 512 tok\/s/);
+    agenteRoteiro = null;
+  });
+  await check('três bloqueios seguidos da trava de loop param a execução', async () => {
+    const busca = { tool: 'search_files', args: { query: 'TERMO_ATRATOR_POFU' } };
+    agenteRoteiro = Array.from({ length: 8 }, (_, i) => ({ ...busca, id: 'atrator-' + i })).concat([{ content: 'NAO_DEVIA_CHEGAR' }]);
+    const antes = agenteCorpos.length;
+    await typeSlash('Teste sintético de atrator.'); await pressSlash('Enter');
+    await js(`new Promise((resolve,reject)=>{let n=0;const poll=()=>!document.body.classList.contains('agent-running')&&document.getElementById('chat-box').textContent.includes('execução foi parada')?resolve(true):++n>300?reject(new Error('run did not stop')):setTimeout(poll,40);poll();})`);
+    // 2 execuções de verdade + 3 bloqueios = 5 requisições; nenhuma depois disso.
+    assert.equal(agenteCorpos.length - antes, 5);
+    assert.doesNotMatch(await js(`document.getElementById('chat-box').textContent`), /NAO_DEVIA_CHEGAR/);
+    agenteRoteiro = null;
+  });
+  await check('pasta livre: o agente escreve fora do projeto só nela, e o prompt a anuncia', async () => {
+    const livre = await js(`window.electronAPI.freeDir('')`);
+    assert.equal(livre.success, true);
+    const alvo = join(livre.path, 'teste-livre.txt');
+    const bruto = await tool('write_file', { filename: alvo, content: 'rascunho' }); const ok = JSON.parse(typeof bruto === 'string' ? bruto : bruto.text);
+    assert.equal(ok.success, true, JSON.stringify(ok));
+    assert.equal(readFileSync(alvo, 'utf8'), 'rascunho');
+    unlinkSync(alvo);
+    const fora = await tool('write_file', { filename: join(profile, 'fora.txt'), content: 'x' }).catch(e => String(e));
+    assert.match(typeof fora === 'string' ? fora : JSON.stringify(fora), /outside the current workspace/);
+    const prompt = await js(`Promise.all([import('./out/constants.js')]).then(([c]) => c.system_prompt('/p', false, false, false, ${JSON.stringify(livre.path)}))`);
+    assert.match(prompt, /scratch folder/);
+  });
+  await check('vaivém de edição: a 4ª aplicação da mesma edição é recusada e três recusas param', async () => {
+    writeFileSync(join(workspace, 'vaivem.js'), 'const pos = 1;\n');
+    const A = { tool: 'edit_file', args: { filename: 'vaivem.js', old_text: 'const pos = 1;', new_text: 'const pos = 2;' } };
+    const B = { tool: 'edit_file', args: { filename: 'vaivem.js', old_text: 'const pos = 2;', new_text: 'const pos = 1;' } };
+    const ler = { tool: 'search_files', args: { query: 'VAIVEM_' } };
+    agenteRoteiro = [];
+    for (let i = 0; i < 8; i++) agenteRoteiro.push({ ...A, id: 'va-' + i }, { ...B, id: 'vb-' + i }, { ...ler, args: { query: 'VAIVEM_' + i }, id: 'vl-' + i });
+    agenteRoteiro.push({ content: 'NAO_DEVIA_CHEGAR' });
+    const antes = agenteCorpos.length;
+    await typeSlash('Teste sintético de vaivém.'); await pressSlash('Enter');
+    await js(`new Promise((resolve,reject)=>{let n=0;const poll=()=>!document.body.classList.contains('agent-running')&&document.getElementById('chat-box').textContent.includes('execução foi parada')?resolve(true):++n>400?reject(new Error('run did not stop')):setTimeout(poll,40);poll();})`);
+    // 3 voltas aplicadas (9 chamadas); na 4ª, A e B recusadas, a busca roda, e a 5ª A é a 3ª recusa.
+    assert.equal(agenteCorpos.length - antes, 13);
+    assert.equal(readFileSync(join(workspace, 'vaivem.js'), 'utf8'), 'const pos = 1;\n');
+    const texto = await js(`document.getElementById('chat-box').textContent`);
+    assert.match(texto, /reaplicar uma edição/); assert.doesNotMatch(texto, /NAO_DEVIA_CHEGAR/); unlinkSync(join(workspace, 'vaivem.js'));
     agenteRoteiro = null;
   });
   await check('silêncio antes da chamada mostra card de espera, que vira o card da ferramenta', async () => {
@@ -741,6 +784,23 @@ async function main() {
     const result = data(await tool('capture_page', { url: url + '/assenta' }));
     assert.match(result.visible_text, /DADOS_CHEGARAM/); assert.equal(result.not_settled, undefined);
   });
+  await check('capture_page: jogo em laço sai sem esperar os 8 s, e steps jogam com teclado de verdade', async () => {
+    let inicio = Date.now();
+    const parado = data(await tool('capture_page', { url: url + '/jogo' }));
+    assert.equal(parado.not_settled, undefined); assert.match(parado.animation_loop, /game or animation loop/);
+    assert.ok(Date.now() - inicio < 5000, 'demorou ' + (Date.now() - inicio) + 'ms');
+    const jogado = data(await tool('capture_page', { url: url + '/jogo', script: 'x', steps: [
+      { key: 'ArrowRight', hold_ms: 800, frames: 2, eval: 'x' }, { wait_ms: 300, eval: 'x', shot: true }, { click: '#nao-existe' }, { eval: 'x' }
+    ] }));
+    assert.equal(jogado.script_result, '20', 'script sem return devolve a última expressão');
+    assert.deepEqual(jogado.steps.map(p => p.frames), [[1, 2], [3], undefined]);
+    assert.ok(Number(jogado.steps[0].value) > 60, 'segurar → por 800 ms andou ' + jogado.steps[0].value);
+    assert.equal(jogado.steps[1].value, jogado.steps[0].value, 'soltou a tecla: parou');
+    assert.match(jogado.steps[2].error, /not found/); assert.equal(jogado.steps.length, 3);
+    const [largura] = jogado.size.split('x').map(Number);
+    assert.ok(largura > 1000, 'grade de 2 colunas: ' + jogado.size);
+    assert.match(String(data(await tool('capture_page', { url: url + '/jogo', steps: [{ key: 'Banana' }] })).error), /unknown key/);
+  });
   await check('capture_page diz o que ainda carregava quando a página não assenta', async () => {
     process.env.POFU_CAPTURE_SETTLE_MS = '1200';
     try {
@@ -787,6 +847,8 @@ async function main() {
     const primeira = await tool('capture_page', { url: url + '/lateral', full_page: 'False', width: '800' });
     assert.deepEqual([primeira.image.width, primeira.image.height], [800, 800]);
     assert.equal((await tool('capture_page', { url: url + '/lateral', full_page: 'True' })).image.height, 3000);
+    const lista = data(await tool('execute_command', { command: 'node', args: '["-e", "console.log(6 * 7)"]' }));
+    assert.match(String(lista.stdout), /42/, JSON.stringify(lista));
   });
   await check('list_files de pasta que não existe devolve erro legível', async () => {
     const result = data(await tool('list_files', { subpath: 'pasta-que-nao-existe' }));
@@ -904,6 +966,22 @@ async function main() {
     const history = data(await tool('read_tool_result', { result_id: 'history:saved-http', query: 'POFU_HTTP_MIDDLE' }));
     assert.match(history.content, /POFU_HTTP_MIDDLE/);
     assert.equal(posts, 1);
+  });
+  await check('chats mudam de posição pelos botões e por Alt+seta, e a ordem é salva', async () => {
+    const ordem = () => js(`[...document.querySelectorAll('#chat-list-container .chat-item')].map(i => i.dataset.chatId)`);
+    for (let i = 0; i < 2; i++) await js(`import('./out/renderer.js').then(m => { const s = m.activeChat(); s.messages.push({ role: 'user', content: 'x' }); }); document.querySelector('.btn-new-chat').click(); new Promise(r => setTimeout(r, 80))`);
+    const antes = await ordem();
+    assert.ok(antes.length >= 3);
+    const ultimo = antes.at(-1);
+    await js(`document.querySelector('.chat-item[data-chat-id="${ultimo}"] .chat-move[title^="Mover para cima"]').click(); new Promise(r => setTimeout(r, 80))`);
+    let depois = await ordem();
+    assert.equal(depois.at(-2), ultimo);
+    await js(`document.querySelector('.chat-item[data-chat-id="${ultimo}"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true })); new Promise(r => setTimeout(r, 80))`);
+    depois = await ordem();
+    assert.equal(depois.at(-3), ultimo);
+    assert.equal(await js(`document.querySelector('#chat-list-container .chat-item .chat-move').disabled`), true, 'o primeiro não sobe');
+    const salvo = await js(`window.electronAPI.loadStore().then(s => Object.keys(s.chats))`);
+    assert.deepEqual(salvo, depois);
   });
   console.log(`RESULT ${passed} integration checks passed`);
   console.log(JSON.stringify({ largeReads }));

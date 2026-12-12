@@ -1,4 +1,4 @@
-import { workspacePath } from './workspace-path.js';
+import { caminhoPermitido } from './workspace-path.js';
 import { declaresInputs, supportsVision } from './model-vision.js';
 import { delegateTasksTool, runSubagents, SUBAGENT_TOOL_NAMES, validateSubagentTasks } from './subagents.js';
 import { computerTools, imageTools } from './computer-tools.js';
@@ -17,14 +17,14 @@ import { RetryPolicy, retryAfterMs } from './retry-policy.js';
 import { reparaChamadasSemResposta } from './reparo-historico.js';
 import { vezesJaAplicada } from './edit-match.js';
 import { imagensDaMensagem, janelaDeVisao, tetoDeImagens } from './janela-visao.js';
-import { planoDePoda } from './poda.js';
+import { bloqueiosRepetidos, planoDePoda } from './poda.js';
 import { iconeSvg, poeIcone } from './icons.js';
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026-present the Pofu Code Studio authors. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See /LICENSE and /NOTICE.
 // Source: https://github.com/Dspofu/Pofu-Code-Studio
 
-import { APP_NAME, MCP_CALL_MS, MCP_TOKENS_ALERTA, MCP_ADIAR_ACIMA_TOKENS, ASSUMED_CTX_WHEN_UNKNOWN, CABECALHO_INSTRUCOES, CONTINUE_PROMPT, NOTA_DURANTE_EXECUCAO, CABECALHO_SKILLS, CHARS_PER_TOKEN, CLIP_MIN_CHARS, DEFAULT_SETTINGS, SKILL_MAX_CHARS, CONTEXT_MARGIN_TOKENS, HISTORY_MIN_FRACTION, KEEP_RECENT_TOOL_RESULTS, PODA_FOLGA, PODA_SALTO_MIN, LIMIAR_CONTEXTO_FRIO, LIMIAR_CONVERSA_LONGA, MAX_EMPTY_RETRIES, MAX_LOOP_ITERATIONS, MAX_REQUEST_RETRIES, MAX_SUBAGENT_TURNS, MAX_RECENT_PATHS, MAX_REASONING_DOM_CHARS, MAX_VISION_IMAGES, VISAO_TETO_IMAGENS, VISAO_FRACAO_CONTEXTO, TOKENS_POR_IMAGEM,MODEL_DISCOVERY_TIMEOUT_MS, RESPONSE_WAIT_NOTICE_MS, readCharBudget, READ_OUTLINE_MIN_CHARS, RESPOSTA_MAX_FRACAO, SERVIDOR_PARADO_MS, system_prompt, THINK_LEVELS } from "./constants.js";
+import { APP_NAME, MCP_CALL_MS, MCP_TOKENS_ALERTA, MCP_ADIAR_ACIMA_TOKENS, ASSUMED_CTX_WHEN_UNKNOWN, CABECALHO_INSTRUCOES, CONTINUE_PROMPT, NOTA_DURANTE_EXECUCAO, BLOQUEIOS_PARA_PARAR, EDICAO_REPETIDA_MAX, CABECALHO_SKILLS, CHARS_PER_TOKEN, CLIP_MIN_CHARS, DEFAULT_SETTINGS, SKILL_MAX_CHARS, CONTEXT_MARGIN_TOKENS, HISTORY_MIN_FRACTION, KEEP_RECENT_TOOL_RESULTS, PODA_FOLGA, PODA_SALTO_MIN, LIMIAR_CONTEXTO_FRIO, LIMIAR_CONVERSA_LONGA, MAX_EMPTY_RETRIES, MAX_LOOP_ITERATIONS, MAX_REQUEST_RETRIES, MAX_SUBAGENT_TURNS, MAX_RECENT_PATHS, MAX_REASONING_DOM_CHARS, MAX_VISION_IMAGES, VISAO_TETO_IMAGENS, VISAO_FRACAO_CONTEXTO, TOKENS_POR_IMAGEM,MODEL_DISCOVERY_TIMEOUT_MS, RESPONSE_WAIT_NOTICE_MS, readCharBudget, READ_OUTLINE_MIN_CHARS, RESPOSTA_MAX_FRACAO, SERVIDOR_PARADO_MS, system_prompt, THINK_LEVELS } from "./constants.js";
 
 // A UI é DOM imperativo puro: quase tudo é buscado por id e usado logo em seguida como
 // campo (.value, .checked, .disabled). Tipar cada busca no ponto de uso daria uma centena
@@ -1131,6 +1131,8 @@ function migraSettings(salvas) {
   // A barra no fim faria o endpoint virar ".../v1//models" e a raiz do /props sair errada.
   s.apiUrl = String(s.apiUrl || '').trim().replace(/\/+$/, '') || DEFAULT_SETTINGS.apiUrl;
   s.computerUse = s.computerUse === true;
+  s.freeDirEnabled = s.freeDirEnabled !== false;
+  s.freeDir = String(s.freeDir || '').trim();
   s.model = String(s.model || '');
   s.apiKey = String(s.apiKey || '');
   for (const chave of Object.keys(LIMITES_SETTINGS)) {
@@ -1267,15 +1269,67 @@ function activeChat() {
   return state.chats[state.activeChatId];
 }
 
+// A ordem da lista É a ordem das chaves de `state.chats` (é assim que o store a guarda em
+// disco), então mover um chat é remontar o objeto na ordem nova.
+function moveChat(id: string, destino: number) {
+  const ids = Object.keys(state.chats);
+  const de = ids.indexOf(id);
+  const para = Math.max(0, Math.min(ids.length - 1, destino));
+  if (de < 0 || de === para) return;
+  ids.splice(para, 0, ...ids.splice(de, 1));
+  state.chats = Object.fromEntries(ids.map(k => [k, state.chats[k]]));
+  renderChatList();
+  persist();
+  q<HTMLElement>(`.chat-item[data-chat-id="${CSS.escape(id)}"]`, el('chat-list-container'))?.scrollIntoView({ block: 'nearest' });
+}
+
 function renderChatList() {
   const container = el('chat-list-container');
   container.innerHTML = '';
+  const ordem = Object.keys(state.chats);
 
-  Object.keys(state.chats).forEach(id => {
+  ordem.forEach((id, pos) => {
     const chat = state.chats[id];
     const item = document.createElement('div');
     item.className = `chat-item ${id === state.activeChatId ? 'active' : ''}`;
     item.dataset.chatId = id;
+    item.draggable = true;
+    item.addEventListener('dragstart', (e) => {
+      e.dataTransfer.setData('application/x-pofu-chat', id);
+      e.dataTransfer.effectAllowed = 'move';
+      item.classList.add('arrastando');
+    });
+    item.addEventListener('dragend', () => {
+      item.classList.remove('arrastando');
+      for (const c of container.querySelectorAll('.drop-antes, .drop-depois')) c.classList.remove('drop-antes', 'drop-depois');
+    });
+    const metade = (e: DragEvent) => e.clientY > item.getBoundingClientRect().top + item.offsetHeight / 2;
+    item.addEventListener('dragover', (e) => {
+      if (!e.dataTransfer.types.includes('application/x-pofu-chat')) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      const depois = metade(e);
+      item.classList.toggle('drop-depois', depois);
+      item.classList.toggle('drop-antes', !depois);
+    });
+    item.addEventListener('dragleave', () => item.classList.remove('drop-antes', 'drop-depois'));
+    item.addEventListener('drop', (e) => {
+      const origem = e.dataTransfer.getData('application/x-pofu-chat');
+      item.classList.remove('drop-antes', 'drop-depois');
+      if (!origem || origem === id) return;
+      e.preventDefault();
+      const de = ordem.indexOf(origem);
+      // Tirar o item de cima desloca em uma posição tudo o que vem depois dele.
+      let para = pos + (metade(e) ? 1 : 0);
+      if (de < para) para--;
+      moveChat(origem, para);
+    });
+    item.addEventListener('keydown', (e) => {
+      if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+      e.preventDefault();
+      moveChat(id, pos + (e.key === 'ArrowUp' ? -1 : 1));
+      q<HTMLElement>(`.chat-item[data-chat-id="${CSS.escape(id)}"] .chat-name`, container)?.focus();
+    });
 
     const nameSpan = document.createElement('button');
     nameSpan.type = 'button';
@@ -1293,6 +1347,17 @@ function renderChatList() {
     rename.title = 'Renomear chat';
     rename.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
     rename.addEventListener('click', (e) => { e.stopPropagation(); beginRenameChat(id, nameSpan); });
+
+    for (const [dir, icone, titulo] of [[-1, 'chevron-up', 'Mover para cima'], [1, 'chevron-down', 'Mover para baixo']] as const) {
+      const mover = document.createElement('button');
+      mover.type = 'button';
+      mover.className = 'chat-action chat-move';
+      mover.title = `${titulo} (Alt+${dir < 0 ? '↑' : '↓'} · ou arraste)`;
+      mover.innerHTML = iconeSvg(icone);
+      mover.disabled = dir < 0 ? pos === 0 : pos === ordem.length - 1;
+      mover.addEventListener('click', (e) => { e.stopPropagation(); moveChat(id, pos + dir); });
+      actions.appendChild(mover);
+    }
     actions.appendChild(rename);
 
     const del = document.createElement('button');
@@ -1338,6 +1403,9 @@ function beginRenameChat(id, nameSpan) {
   const input = document.createElement('input');
   input.className = 'chat-rename-input';
   input.value = chat.name;
+  // Item arrastável não deixa selecionar texto com o mouse dentro do campo.
+  const item = nameSpan.closest('.chat-item');
+  if (item) item.draggable = false;
   nameSpan.replaceWith(input);
   input.focus();
   input.select();
@@ -1933,7 +2001,8 @@ function summarizeToolCall(name, args) {
     case 'capture_page': return (args.url || '') +
       (args.crop_selector ? `   recorte: ${args.crop_selector}` : '') +
       (args.full_page ? '   (página inteira)' : '') +
-      (args.selector ? `   aguardando ${args.selector}` : '');
+      (args.selector ? `   aguardando ${args.selector}` : '') +
+      (Array.isArray(args.steps) && args.steps.length ? `   (${args.steps.length} passo${args.steps.length > 1 ? 's' : ''} de interação)` : '');
     case 'create_directory': return (args.dirname || '') + '/';
     case 'list_files': return args.subpath ? args.subpath + '/' : './';
     case 'read_process_output':
@@ -2003,6 +2072,7 @@ const ERROS_NA_TELA: Array<[RegExp, (m: RegExpMatchArray) => string]> = [
   [/^new_text is the same as old_text except/i, () => '↷ Edição sem mudança: o trecho novo só difere do antigo na quebra de linha do fim — nada foi gravado.'],
   [/^Empty old_text/i, () => '↷ Edição sem trecho de busca.'],
   [/^Empty query/i, () => '↷ Busca sem termo.'],
+  [/^Loop detected: this exact edit_file was already applied/i, () => '↷ Edição já aplicada e desfeita várias vezes — recusada para o agente parar de alternar entre versões.'],
   [/^Loop detected/i, () => '↷ Mesma chamada, mesmo resultado, de novo — bloqueada para o agente mudar de abordagem.'],
   [/does not support this file type/i, () => '↷ Sem estrutura para esse tipo de arquivo — o agente vai ler o arquivo.'],
   [/^Path not found/i, () => '⚠ Caminho não encontrado.'],
@@ -2155,6 +2225,10 @@ function summarizeToolResult(name, resultStr) {
       const partes = [`${data.title || data.titulo || '(sem título)'} · HTTP ${data.status ?? '?'} · ${data.size || data.tamanho || ''}`];
       if ((data.selector_found ?? data.seletor_encontrado) === false) partes.push('⚠ seletor não apareceu');
       if (data.not_settled) partes.push('⚠ a página ainda carregava ou mudava na hora do print');
+      if (Array.isArray(data.steps)) {
+        partes.push(data.steps.map(p => `  ${p.step}. ${p.did}${p.frames ? ` → quadro${p.frames.length > 1 ? 's' : ''} ${p.frames.join(', ')}` : ''}${p.value !== undefined ? ` = ${p.value}` : ''}${p.error ? ` ⚠ ${p.error}` : ''}`).join('\n'));
+      }
+      if (data.steps_note) partes.push(`⚠ ${data.steps_note}`);
       if (data.horizontal_overflow) partes.push('⚠ o conteúdo passa da largura da tela');
       if (data.script_error || data.erro_no_script) partes.push(`⚠ erro no script: ${data.script_error || data.erro_no_script}`);
       const scriptResult = data.script_result ?? data.resultado_do_script;
@@ -3353,7 +3427,8 @@ const tools = [
       description: 'Opens a URL in a hidden browser, waits for the page to settle (requests done, no loading ' +
         'indicator, animations over; up to 8 s), takes a SCREENSHOT and returns title, visible text, console ' +
         'errors and failed requests. Use it to verify pages you built and to catch JS errors that never reach the ' +
-        'terminal. The server must be running.',
+        'terminal. The server must be running. For games, controls and anything that moves, use steps: one ' +
+        'screenshot cannot show movement.',
       parameters: {
         type: 'object',
         properties: {
@@ -3364,7 +3439,25 @@ const tools = [
           full_page: { type: 'boolean', description: 'Whole page instead of the first fold — needed to validate a layout.' },
           crop_selector: { type: 'string', description: 'CSS element to crop and send at FULL size. Use it for detail (alignment, spacing, overlap): such defects vanish in the scaled-down full screenshot.' },
           selector: { type: 'string', description: 'Wait for this CSS selector before capturing.' },
-          script: { type: 'string', description: 'JavaScript run on the page before capturing (click, fill, measure); "return" a value to get it back.' }
+          script: { type: 'string', description: 'JavaScript run on the page before capturing (click, fill, measure); "return" a value to get it back.' },
+          steps: {
+            type: 'array',
+            description: 'Use the page over time with REAL mouse/keyboard input, after the script. Steps run in order; frames ' +
+              'are screenshots spread over the step, returned as ONE numbered grid, and eval values are logged at the end of the step.',
+            items: {
+              type: 'object',
+              properties: {
+                click: { type: 'string', description: 'CSS selector, or "x,y" in viewport pixels.' },
+                key: { type: 'string', description: 'DOM key name: "ArrowUp", "w", " ", "Enter"…' },
+                keys: { type: 'array', items: { type: 'string' }, description: 'Keys held together.' },
+                hold_ms: { type: 'number', description: 'How long the key(s) stay pressed (max 15000).' },
+                type: { type: 'string', description: 'Text typed into the focused field.' },
+                wait_ms: { type: 'number', description: 'Wait after the step.' },
+                eval: { type: 'string', description: 'JS expression read at the end of the step, e.g. "player.speed".' },
+                frames: { type: 'number', description: 'Screenshots spread over this step (max 8 in total).' }
+              }
+            }
+          }
         },
         required: ['url']
       }
@@ -3998,8 +4091,24 @@ function ajustaTipos(name: string, args: any) {
     const tipo = props[chave]?.type, texto = valor.trim();
     if (tipo === 'boolean' && /^(true|false)$/i.test(texto)) args[chave] = texto.toLowerCase() === 'true';
     else if (tipo === 'number' && texto !== '' && Number.isFinite(Number(texto))) args[chave] = Number(texto);
+    // Lista em texto JSON: `args: "[\"-e\", …]"` voltou "Invalid command or args" 11 vezes
+    // seguidas numa execução real, e o modelo não percebeu o motivo.
+    else if ((tipo === 'array' && texto.startsWith('[')) || (tipo === 'object' && texto.startsWith('{'))) {
+      try { const v = JSON.parse(texto); if (Array.isArray(v) === (tipo === 'array')) args[chave] = v; } catch { /* fica como veio */ }
+    }
   }
   return args;
+}
+
+// Caminho absoluto da pasta livre do agente, já criada; vazio quando desligada nos Ajustes.
+let pastaLivre = '';
+const noAlcance = (workspace: string, filename = '') => caminhoPermitido(workspace, filename, pastaLivre);
+
+async function atualizaPastaLivre() {
+  if (!state.settings.freeDirEnabled) { pastaLivre = ''; return; }
+  const res = await window.electronAPI.freeDir(state.settings.freeDir || '');
+  pastaLivre = res.success ? res.path : '';
+  if (!res.success) notifica(`Não foi possível criar a pasta livre do agente: ${res.error}`, 'erro');
 }
 
 async function runTool(name, args, workspace, toolCallId = '', execution?: ToolExecutionScope) {
@@ -4037,7 +4146,7 @@ async function runTool(name, args, workspace, toolCallId = '', execution?: ToolE
       return resultStore.read(args.result_id, args.offset ?? 0, toolBudget(), scope.id, args.query);
     }
     if (name === 'list_files') {
-      const dir = workspacePath(workspace, args.subpath || '');
+      const dir = noAlcance(workspace, args.subpath || '');
       if (args.recursive) {
         const tree = await window.electronAPI.listTree(dir);
         return encodeToolResult(formatTree(tree.files, { capped: tree.capped, pattern: args.pattern }));
@@ -4049,7 +4158,7 @@ async function runTool(name, args, workspace, toolCallId = '', execution?: ToolE
     }
     if (name === 'read_file') {
       const budget = toolBudget();
-      const alvo = workspacePath(workspace, args.filename);
+      const alvo = noAlcance(workspace, args.filename);
       const res = await window.electronAPI.readFile(alvo, {
         offset: args.offset, limit: args.limit, char_offset: args.char_offset, query: args.query,
         maxChars: budget, workspace
@@ -4083,7 +4192,7 @@ async function runTool(name, args, workspace, toolCallId = '', execution?: ToolE
       return formatFileWindow(args.filename, res);
     }
     if (name === 'write_file') {
-      const alvo = workspacePath(workspace, args.filename);
+      const alvo = noAlcance(workspace, args.filename);
       const chave = chaveArquivo(alvo);
       const res = await window.electronAPI.writeFile(alvo, args.content ?? '', {
         requireRead: !arquivosLidos.has(chave), expectedMtimeMs: arquivosLidos.get(chave)
@@ -4100,7 +4209,7 @@ async function runTool(name, args, workspace, toolCallId = '', execution?: ToolE
       return comAlteracao(res, args.filename);
     }
     if (name === 'edit_file') {
-      const alvo = workspacePath(workspace, args.filename);
+      const alvo = noAlcance(workspace, args.filename);
       const res = await window.electronAPI.editFile(alvo, args.old_text, args.new_text ?? '', !!args.replace_all,
         { edits: Array.isArray(args.edits) && args.edits.length ? args.edits : undefined });
       // Editar não prova que o agente viu o arquivo inteiro, então não libera o write_file;
@@ -4128,16 +4237,16 @@ async function runTool(name, args, workspace, toolCallId = '', execution?: ToolE
       return encodeToolResult(formatSearch(res));
     }
     if (name === 'list_definitions') {
-      const res = await window.electronAPI.outline(workspacePath(workspace, args.path || ''), { pattern: args.pattern, workspace });
+      const res = await window.electronAPI.outline(noAlcance(workspace, args.path || ''), { pattern: args.pattern, workspace });
       if (!res.success) return JSON.stringify({ error: res.error, ...(res.did_you_mean ? { did_you_mean: res.did_you_mean } : {}) });
       return encodeToolResult(formataEstrutura(res.files, res.notes));
     }
     if (name === 'create_directory') {
-      const res = await window.electronAPI.createDirectory(workspacePath(workspace, args.dirname));
+      const res = await window.electronAPI.createDirectory(noAlcance(workspace, args.dirname));
       return JSON.stringify(res);
     }
     if (name === 'delete_file') {
-      const alvo = workspacePath(workspace, args.filename);
+      const alvo = noAlcance(workspace, args.filename);
       const res = await window.electronAPI.deleteFile(alvo, { requireRead: !arquivosLidos.has(chaveArquivo(alvo)) });
       if (res.success) arquivosLidos.delete(chaveArquivo(alvo));
       return comAlteracao(res, args.filename, { apagado: true, removidas: res.deletedLines || 0 });
@@ -4183,7 +4292,9 @@ async function runTool(name, args, workspace, toolCallId = '', execution?: ToolE
     }
     if (name === 'view_image') {
       if (!visionEnabled()) return JSON.stringify({ success: false, error: 'view_image requires a vision model with image feedback enabled.' });
-      const res = await window.electronAPI.viewImage(workspacePath(workspace, args.filename), { workspace });
+      const alvo = noAlcance(workspace, args.filename);
+      // O main confere que a imagem está dentro da pasta informada (inclusive pelo symlink).
+      const res = await window.electronAPI.viewImage(alvo, { workspace: pastaLivre && alvo.toLowerCase().startsWith(pastaLivre.replace(/\\/g, '/').toLowerCase()) ? pastaLivre : workspace });
       if (!res.success) return JSON.stringify(res);
       return { text: JSON.stringify({ success: true, filename: args.filename, width: res.width, height: res.height, screenshot: 'The image is attached to this result. Inspect its pixels.' }),
         image: { path: res.path, dataUrl: res.dataUrl, width: res.width, height: res.height } };
@@ -4225,7 +4336,7 @@ async function runTool(name, args, workspace, toolCallId = '', execution?: ToolE
       const res = await window.electronAPI.capturePage(args.url, {
         width: args.width, height: args.height, waitMs: args.wait_ms,
         selector: args.selector, script: args.script, fullPage: !!args.full_page,
-        cropSelector: args.crop_selector, workspace
+        cropSelector: args.crop_selector, steps: args.steps, workspace
       });
       if (!res.success) {
         // Página que travou: o console, a rede e o texto que ela já mostrava são a pista
@@ -4263,9 +4374,10 @@ async function runTool(name, args, workspace, toolCallId = '', execution?: ToolE
         } catch { /* Texto simples de script permanece texto. */ }
       }
       if (args.script) resumo.script_status = res.scriptError ? 'failed' : 'completed';
+      if (res.passos) resumo.steps = res.passos;
       if (res.scriptError) resumo.script_error = res.scriptError;
       resumo.screenshot = visionEnabled()
-        ? 'The screenshot image comes attached to this result — look at it.'
+        ? (res.quadros > 1 ? `The image attached is a grid of ${res.quadros} frames, numbered in its corners, in time order (left to right, top to bottom) — compare them: what changed between frames is what the user sees happen.` : 'The screenshot image comes attached to this result — look at it.')
         : 'Screenshot saved and shown to the user (the current model does not receive images; rely on the text and the errors above).';
 
       return {
@@ -4981,7 +5093,7 @@ async function agentTurns(chat) {
     const proprio = String(state.settings.customPrompt || '').trim();
     let s = (state.settings.promptMode === 'replace' && proprio)
       ? proprio
-      : system_prompt(chat.path, state.settings.webSearch, visionEnabled(), state.settings.computerUse === true);
+      : system_prompt(chat.path, state.settings.webSearch, visionEnabled(), state.settings.computerUse === true, pastaLivre);
     s += blocoInstrucoes();
     if (semRaciocinio) s += ' /no_think';
     ultimoSystemChars = s.length; // entra na conta do orçamento do histórico
@@ -5006,13 +5118,20 @@ async function agentTurns(chat) {
 
   let iterations = 0;
 
+  // A trava de looping só recusa a chamada; o modelo preso num atrator repete a MESMA
+  // resposta para sempre. Visto em uso real: 460 bloqueios seguidos da mesma edição, com a
+  // trava de iterações desligada — cada um uma requisição com o contexto inteiro.
+  let bloqueiosSeguidos = 0;
+  // O vaivém de edição tem prints entre uma volta e outra, que zerariam a contagem acima.
+  let recusasVaivem = 0;
+  let paradaPorLoop = false;
   while (iterations < MAX_LOOP_ITERATIONS || !state.settings.safetyInteractions) {
     if (stopRequested) break;
     // Virada de turno: aqui toda chamada de ferramenta do turno anterior já tem a sua
     // resposta, então o histórico aguenta receber as mensagens que o usuário escreveu
     // durante a geração. Instrução nova zera a trava de iterações — o limite existe para
     // barrar o agente em looping sozinho, não a conversa que o usuário está conduzindo.
-    if (drenaFila(chat, true)) { iterations = 0; trava.novaInstrucao(); await persist(); }
+    if (drenaFila(chat, true)) { iterations = 0; bloqueiosSeguidos = 0; recusasVaivem = 0; trava.novaInstrucao(); await persist(); }
     iterations++;
     toolset = activeTools(chat);
     ultimoToolsChars = JSON.stringify(toolset).length;
@@ -5368,8 +5487,10 @@ async function agentTurns(chat) {
           if (toolCall?.id) card.dataset.toolCallId = toolCall.id;
           const chaveLoop = chaveDaChamada(name, args);
           const repetida = name === 'ask_user' ? 0 : trava.bloqueia(chaveLoop);
+          const edicaoRepetida = name === 'edit_file' ? vezesJaAplicada(chat.messages, args) : 0;
+          const vaivem = !repetida && edicaoRepetida >= EDICAO_REPETIDA_MAX;
           // Modo manual: pede confirmação para ações que executam/apagam
-          const decision = repetida ? 'loop' : stopRequested ? 'parado' : await maybeConfirmTool(name, args);
+          const decision = repetida || vaivem ? 'loop' : stopRequested ? 'parado' : await maybeConfirmTool(name, args);
           if (decision === 'parado') {
             // Parar no meio de uma resposta com várias chamadas: as que faltam não rodam, mas
             // cada uma precisa de um resultado (tool_call sem resposta derruba a requisição
@@ -5377,14 +5498,19 @@ async function agentTurns(chat) {
             result = JSON.stringify({ success: false, cancelled: true, error: 'Not run: the user stopped the agent before this call. Run it again if it is still needed.' });
             fillToolResult(card, name, result);
           } else if (decision === 'loop') {
+            bloqueiosSeguidos++;
+            if (vaivem) recusasVaivem++;
             // Nem pede confirmação: a resposta seria a mesma das duas vezes anteriores.
-            result = JSON.stringify({ error: `Loop detected: this exact ${name} call already returned the same result ${repetida} times in a row, with nothing that has side effects in between. It was not run again — the result would be identical. Use the earlier result, change the approach, or ask the user.` });
+            result = vaivem
+              ? JSON.stringify({ error: `Loop detected: this exact edit_file was already applied ${edicaoRepetida} times in this conversation, so something keeps undoing it (often your own other edit to the same lines) or it does not fix the problem. It was not applied again. Stop alternating between versions: re-read the current code, pick one version and verify it, or ask the user.` })
+              : JSON.stringify({ error: `Loop detected: this exact ${name} call already returned the same result ${repetida} times in a row, with nothing that has side effects in between. It was not run again — the result would be identical. Use the earlier result, change the approach, or ask the user.` });
             fillToolResult(card, name, result);
           } else if (decision === 'reject') {
             result = JSON.stringify({ rejected: true, error: 'The user rejected this action. Do not repeat it; wait for new instructions or propose an alternative.' });
             fillToolResult(card, name, result);
             logSystem(`Ação rejeitada pelo usuário: ${(TOOL_META[name] && TOOL_META[name].label) || name}`);
           } else {
+            bloqueiosSeguidos = 0;
             setAppTitle(`executando: ${(TOOL_META[name] && TOOL_META[name].label) || name}`);
             // O carregador mexe no chat (quais schemas vão no payload), que o runTool não recebe.
             // Chamar uma adiada sem carregar também vale: o nome está no índice e o servidor
@@ -5439,7 +5565,10 @@ async function agentTurns(chat) {
     for (const c of cardsDoStream) if (c) c.remove();
 
     await persist();
+    if (bloqueiosSeguidos >= BLOQUEIOS_PARA_PARAR || recusasVaivem >= BLOQUEIOS_PARA_PARAR) { paradaPorLoop = true; break; }
   }
+
+  if (paradaPorLoop) appendError(`${recusasVaivem >= BLOQUEIOS_PARA_PARAR ? `O agente tentou ${recusasVaivem} vezes reaplicar uma edição que já tinha feito e desfeito várias vezes` : `O agente repetiu ${bloqueiosSeguidos} vezes seguidas uma chamada já bloqueada por looping`}, e a execução foi parada. Diga o que fazer de diferente, ou clique em "Continuar de onde parou" para ele tentar outra abordagem.`);
 
   if (iterations >= MAX_LOOP_ITERATIONS && state.settings.safetyInteractions) appendError(`Trava de segurança: ${MAX_LOOP_ITERATIONS} iterações seguidas. Se ainda precisava continuar, clique em "Continuar de onde parou".`);
 }
@@ -5522,6 +5651,7 @@ function toApiMessages(messages) {
     notifica('Contexto quase cheio: resultados antigos de ferramenta passaram a ser enviados encurtados ao modelo (continuam completos aqui). Use o botão de compactar, ao lado do clipe de anexo, para liberar espaço de vez.');
   }
   ultimaPoda = compactados.size;
+  const repetidos = bloqueiosRepetidos(messages);
   return messages.map((m, i) => {
     const podado = compactados.get(i);
     if (typeof podado === 'string') return { role: 'tool', tool_call_id: m.tool_call_id, name: m.name, content: podado };
@@ -5557,7 +5687,7 @@ function toApiMessages(messages) {
     if (m.tool_call_id) copy.tool_call_id = m.tool_call_id;
     if (m.name) copy.name = m.name;
     return copy;
-  });
+  }).filter((_, i) => !repetidos.has(i));
 }
 
 // `comPixels` traz os anexos cujas imagens seguem na mesma mensagem: dizer "content not
@@ -6292,6 +6422,8 @@ function applySettingsToForm() {
   el('check-vision').checked = s.visionFeedback;
   el('check-computer').checked = s.computerUse === true;
   el('check-hide-console').checked = s.hideCommandConsole !== false;
+  el('check-free-dir').checked = s.freeDirEnabled !== false;
+  el('input-free-dir').value = s.freeDir || '';
   el('input-custom-prompt').value = s.customPrompt || '';
   el('input-mcp').value = s.mcpConfig || '';
   fechaFormMcp();
@@ -6318,7 +6450,7 @@ const CAMPO_DA_SETTING = {
   cmdTimeout: 'input-cmdtimeout', historyCap: 'input-historycap',
   safetyInteractions: 'check-safety-interactions',
   webSearch: 'check-websearch', visionFeedback: 'check-vision', computerUse: 'check-computer',
-  hideCommandConsole: 'check-hide-console', customPrompt: 'input-custom-prompt', mcpConfig: 'input-mcp',
+  hideCommandConsole: 'check-hide-console', freeDirEnabled: 'check-free-dir', freeDir: 'input-free-dir', customPrompt: 'input-custom-prompt', mcpConfig: 'input-mcp',
   promptMode: 'check-prompt-replace'
 };
 
@@ -6343,6 +6475,8 @@ function leSettingsDoFormulario(): Partial<Settings> {
     visionFeedback: el('check-vision').checked,
     computerUse: el('check-computer').checked,
     hideCommandConsole: el('check-hide-console').checked,
+    freeDirEnabled: el('check-free-dir').checked,
+    freeDir: el('input-free-dir').value.trim(),
     customPrompt: el('input-custom-prompt').value,
     mcpConfig: el('input-mcp').value,
     promptMode: el('check-prompt-replace').checked ? 'replace' : 'append'
@@ -6763,9 +6897,22 @@ function wireEvents() {
     try { readSettingsFromForm(); } catch (e) { el('settings-dirty').hidden = false; el('settings-dirty').innerText = e.message; return; }
     await persist();
     closeModal();
+    await atualizaPastaLivre();
     await refreshModelContext();
     notifica('Configurações salvas.', 'ok');
     void sincronizaMcp(); // um servidor via npx leva segundos para subir: não prende o modal
+  });
+
+  el('btn-free-dir-choose').addEventListener('click', async () => {
+    const pasta = await window.electronAPI.selectFolder();
+    if (!pasta) return;
+    el('input-free-dir').value = pasta;
+    atualizaEstadoSalvamento();
+  });
+  el('btn-free-dir-open').addEventListener('click', async () => {
+    const res = await window.electronAPI.freeDir(el('input-free-dir').value.trim());
+    const aberta = res.success ? await window.electronAPI.openFolder(res.path) : res;
+    if (!aberta.success) notifica(`Não foi possível abrir a pasta: ${aberta.error}`, 'erro');
   });
 
   // Recarregar modelos manualmente
@@ -7263,6 +7410,7 @@ async function init() {
   // respondia). É também o que faz n_ctx, visão e níveis de raciocínio virem certos já
   // na primeira mensagem, sem precisar abrir as configurações uma vez.
   applySettingsToForm();
+  void atualizaPastaLivre();
   buildThinkMenu();     // monta o menu a partir de THINK_LEVELS
   updateThinkUI();      // reflete o nível de raciocínio salvo
   refreshActiveConsumption();

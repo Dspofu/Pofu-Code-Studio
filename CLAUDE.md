@@ -31,6 +31,7 @@ são da INTERFACE e continuam em pt-BR.
 | [src/tool-output.ts](src/tool-output.ts) | O que busca, listagem e terminal devolvem ao MODELO: texto compacto, não JSON. Também `globToRegex` e `suggestPaths`. |
 | [src/edit-match.ts](src/edit-match.ts) | Casamento do `edit_file` (exato → CRLF → tolerante a espaço), reindentação e o lote `edits`. |
 | [src/outline.ts](src/outline.ts) | `list_definitions`: definições por linguagem (regex, sem tree-sitter) com a linha de cada uma. |
+| [src/passos-captura.ts](src/passos-captura.ts) | `steps` do `capture_page`: valida o roteiro de interação e converte nomes de tecla do DOM para o `sendInputEvent`. Puro, testável em Node. |
 | [src/loop-guard.ts](src/loop-guard.ts) | Trava de looping: bloqueia a chamada que já voltou com o mesmo resultado duas vezes seguidas. |
 | [src/retry-policy.ts](src/retry-policy.ts) | Quando repetir uma requisição ao modelo e quanto esperar: escala de espera, `Retry-After`, erro idêntico que encerra. A classificação do erro fica no renderer. |
 | [src/icons.ts](src/icons.ts) | Ícones SVG de traço (estilo Lucide) dos cards de ferramenta, cartões e chips. `poeIcone` não recria o SVG quando o ícone não mudou. |
@@ -194,7 +195,10 @@ que a ausência dele.
   `linesBefore`, PID e o `?v=` da URL do print, e editar é efeito colateral. Agora
   `trailing_only` (`applyEdit`) recusa sem gravar; espaço mudado no meio grava (indentação é
   legítima) com `whitespace_only` + `warning`; e `vezesJaAplicada` conta, pelo histórico do
-  chat, a mesma edição já aplicada — a partir de 2 o resultado leva `repeated_edit`.
+  chat, a mesma edição já aplicada — a partir de 2 o resultado leva `repeated_edit`, e a
+  partir de `EDICAO_REPETIDA_MAX` (3) ela é RECUSADA sem gravar, como bloqueio de looping. Só
+  o aviso não bastou: continuando aquela conversa, o modelo alternou duas versões da mesma
+  linha (A, B, print, print, A, B…) ~45 vezes, ignorando o `repeated_edit` em todas.
 - **Lote do `edit_file` (`edits`) é tudo ou nada**: as trocas rodam em ordem, cada uma sobre o
   resultado da anterior, e qualquer falha devolve `edits[i]: …` sem gravar nada — por isso o
   erro manda reenviar o lote inteiro. O diagnóstico de "não encontrado" é feito contra o
@@ -269,6 +273,27 @@ que a ausência dele.
   barra fixa/sticky presa no topo ou embaixo que ficou sobre um elemento maior que a janela;
   cada caso sai em `crop_note`. Overlay grande (modal, backdrop) não é escondido: ali a
   sobreposição é o que o usuário vê. Roda duas vezes, antes e depois de assentar.
+- **Jogo e o que se mexe se testa JOGANDO** (`steps` do `capture_page`, `src/passos-captura.ts`):
+  com um print só, o agente "testou" um jogo de corrida chamando `update(1/60)` 240 vezes num
+  script e com um piloto automático num teste Node que ele afrouxou três vezes até passar; o
+  carro voltando à largada a cada quadro só apareceu quando o usuário reclamou. Os passos usam
+  `sendInputEvent` — teclado e mouse de verdade (`isTrusted`), que funcionam na janela offscreen
+  sem foco (medido: segurar → 1 s = ~60 quadros de movimento) — e os quadros voltam numa grade
+  só, numerada (`montaGrade`), porque a janela de visão conta IMAGENS. Toque sem `hold_ms` dura
+  60 ms: o jogo que lê as teclas uma vez por quadro perdia keydown e keyup no mesmo quadro.
+  Com `steps`, `full_page`/`crop_selector` são ignorados (os quadros são da viewport).
+  Medido com o `qwen-variant` (raciocínio Máximo) na tarefa "o jogo tá injogável, a movimentação
+  tá bugada": em 2 execuções de 25 min com o recurso e com uma regra própria no prompt, ele não
+  chamou o `capture_page` nenhuma vez — foi direto à geometria em scripts Node. A regra saiu do
+  prompt (custo fixo sem efeito medido); ficou a menção na regra de bug e na descrição da ferramenta.
+- **Jogo nunca assenta, e não é defeito** (`CAPTURE_LOOP_MS`): o laço pede quadro sem parar e o
+  HUD muda a cada quadro, então cada print de jogo esperava os 8 s e voltava `not_settled` (20
+  de 20 num chat real). A sonda troca o `requestAnimationFrame` e conta os pedidos: pedido em
+  toda sonda por 2,5 s, sem rede nem animação CSS finita, é laço — o print sai com
+  `animation_loop`. Pixel do canvas sozinho não serve: o jogo parado na largada redesenha igual.
+  Script sem `return`/`await` roda num `try { }` e devolve a última expressão (o modelo escrevia
+  `'s=' + player.s` no fim e recebia null); o `try` mantém `let`/`const` locais e o erro com a
+  mensagem.
 - **O modelo não pede `full_page` sozinho**: em 20 capturas reais, nenhuma — com a regra no
   prompt. Por isso o resultado diz `below_the_fold` (quanto da página, ou do painel com rolagem
   própria, ficou fora) em vez de mais uma linha no prompt. Lateral `fixed`/`sticky` de altura
@@ -472,6 +497,15 @@ que a ausência dele.
   um render do Higgsfield repete o mesmo `get_operation` e recebe o mesmo `running` até ele
   terminar. Com o teto de 2, a trava bloqueou o acompanhamento e o modelo foi dormir com
   `time.sleep(75)` no terminal.
+  **Três bloqueios seguidos param a execução** (`BLOQUEIOS_PARA_PARAR`), com ou sem a trava
+  de iterações: a trava só recusa a chamada, e o modelo preso num atrator repete a MESMA
+  resposta. Visto na 1.13.5: a edição recusada como `trailing_only` voltou ~466 vezes, 460
+  delas bloqueadas, com `safetyInteractions` desligado — cada uma uma requisição com o
+  contexto inteiro, a temperatura 0,7. Mensagem do usuário zera a contagem. As recusas do
+  vaivém de edição têm contagem própria (`recusasVaivem`), que os prints entre uma volta e
+  outra não zeram — senão o A, B, print nunca chegaria a três seguidos. Os pares bloqueados
+  repetidos saem do payload (`bloqueiosRepetidos`, `src/poda.ts`): 918 mensagens de bloqueio
+  iguais mantinham o modelo no atrator ao continuar.
 - **Orçamento de contexto**: `reservaTokens` desconta resposta, prompt de sistema, definições
   das ferramentas (`ultimoToolsChars` — antes ficavam de fora, ~3 mil tokens) e folga. A
   resposta reserva no máximo `RESPOSTA_MAX_FRACAO` do `n_ctx`: com o `maxTokens` de 650 mil de
@@ -711,6 +745,15 @@ que a ausência dele.
   pendências no rodapé. A comparação é contra `settingsSalvas` (retrato do disco, atualizado
   no `persist`), e não contra `state.settings`: trocar o modelo no `<select>` já mexe em
   `state.settings` na hora, e a troca por gravar apareceria como salva.
+- **Pasta livre do agente** (`settings.freeDir`/`freeDirEnabled`, IPC `free-dir`): uma segunda
+  raiz permitida às ferramentas de arquivo, para o descartável não ir ao projeto. Só vale com
+  caminho ABSOLUTO (`caminhoPermitido`, `src/workspace-path.ts`): relativo continua sendo do
+  projeto, senão "notas.md" poderia cair em qualquer das duas. Fica no `userData`, não no
+  `%TEMP%`, que a limpeza automática do Windows esvazia no meio de uma tarefa. O caminho entra
+  no `system_prompt`: mudá-lo nos Ajustes quebra o cache de prefixo uma vez.
+- **Ordem dos chats é a ordem das chaves de `state.chats`**: é assim que o store guarda, então
+  mover (`moveChat`) remonta o objeto. Os ids são `chat_…`, nunca numéricos — chave numérica
+  seria reordenada pelo próprio JavaScript.
 - **`ask_user` não passa pelo main**: a pergunta é UI pura, então ela quebra o fluxo de
   quatro passos da tabela acima — não tem `ipcMain.handle` nem entrada no preload, só o
   schema, o `case` no `runTool` e o modal. O turno do agente fica PARADO na promessa até

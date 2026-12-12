@@ -92,6 +92,10 @@ interface Settings {
   safetyInteractions: boolean;
   visionFeedback: boolean;
   computerUse: boolean;
+  /** Pasta extra onde o agente pode criar arquivos descartáveis, além do projeto. */
+  freeDirEnabled: boolean;
+  /** Caminho escolhido para ela; vazio = `userData/area-livre`. */
+  freeDir: string;
   /** Esconde a janela de console que o Windows abriria a cada execute_command. */
   hideCommandConsole: boolean;
   /** Instruções escritas pelo usuário, somadas ao prompt de sistema (ou no lugar dele). */
@@ -294,6 +298,9 @@ interface PersistedStore {
  */
 interface ElectronAPI {
   selectFolder(): Promise<string | null>;
+  /** Cria (se preciso) e devolve a pasta livre do agente; vazio = a automática, no userData. */
+  freeDir(personalizada?: string): Promise<{ success: boolean; path?: string; error?: string }>;
+  openFolder(pasta: string): Promise<{ success: boolean; error?: string }>;
   listFiles(dirPath: string): Promise<any>;
   listTree(rootPath: string): Promise<any>;
   outline(target: string, opts?: any): Promise<any>;

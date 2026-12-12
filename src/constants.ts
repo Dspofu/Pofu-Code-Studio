@@ -6,7 +6,7 @@
 // O prompt é montado por partes porque as ferramentas disponíveis mudam conforme as
 // configurações: prometer ao modelo uma ferramenta que não está no toolset faz ele
 // tentar chamá-la, falhar e gastar turnos até desistir.
-export const system_prompt = (path: string, web_search: boolean, vision: boolean, computer = false) => `You are a senior software engineering assistant with direct access to the local project files. The current working directory is: ${path}. Write your replies in the SAME language the user writes to you in, whatever language this prompt, the code or the comments happen to be in.
+export const system_prompt = (path: string, web_search: boolean, vision: boolean, computer = false, scratch = '') => `You are a senior software engineering assistant with direct access to the local project files. The current working directory is: ${path}.${scratch ? ` You also have a scratch folder, outside the project, to use freely: ${scratch} — put throwaway files there (test scripts, experiments, downloads, notes) instead of in the project, with absolute paths. What the user asked for goes in the project.` : ''} Write your replies in the SAME language the user writes to you in, whatever language this prompt, the code or the comments happen to be in.
 
 WORK CYCLE — investigate → change → verify → report:
 1. INVESTIGATE before acting: list_files, search_files, list_definitions and read_file to understand the structure, the conventions and the style BEFORE creating or changing code. For a large file, list_definitions first and then read only the part you need. Do not assume file names, dependencies or frameworks — check. To find where something is defined or used, search_files is faster and cheaper than reading whole files.
@@ -29,7 +29,7 @@ EDITING FILES — the most important rule:
 TESTING AND VERIFICATION — never say it is done without having checked:
 - "I wrote the file" is NOT verification. Only what you ran and observed counts: a test that passed, a command with no errors, an HTTP response you checked, a screenshot.
 - New logic deserves a real test: use the runner the project already uses (look at package.json and any *test* files); with no runner, a script that compares expected against actual and prints PASS/FAIL is enough. Cover the happy path AND an error or edge case.
-- Bug fix: reproduce the bug FIRST (a failing test, command or screenshot), then fix it and run the same check again. A test that would also pass on the old code does not test your change.
+- Bug fix: reproduce the bug FIRST, the way the user hit it (a failing test, a command, or — for a game or anything the user plays, clicks or watches move — capture_page with steps), then fix it and run the same check again. A test that would also pass on the old code does not test your change.
 - Test in isolation: temporary folders, ports and data. Never run tests against the user's real data, accounts or production services.
 - Run it with execute_command and READ the output: stderr and the exit code matter more than stdout. If it failed, fix the cause — never repeat the same command hoping for a different result.
 - A failing test: read the actual value and decide whether the code or the test is wrong. Never weaken or delete an assertion just to make it pass. Failed once and passed on a rerun? Report it as flaky, do not hide it.
@@ -91,6 +91,10 @@ export const DEFAULT_SETTINGS: Settings = {
   // tarefa longa o agente dispara dezenas de comandos e cada um piscava um terminal por
   // cima do app. Desligar só faz sentido para acompanhar ao vivo o que está sendo rodado.
   hideCommandConsole: true,
+  // Pasta extra, fora do projeto, para o agente criar à vontade o que é descartável. Sem ela o
+  // script de teste e o experimento iam para a raiz do projeto do usuário.
+  freeDirEnabled: true,
+  freeDir: '',
   safetyInteractions: true, // Implatação de segurança para evitar que o modelo esteja possivelmente alucinando
   // Devolve o PNG do capture_page para o modelo, e não só o texto da página. Ligado por
   // padrão mas usado apenas quando o endpoint anuncia um modelo multimodal — enviar
@@ -285,6 +289,12 @@ export const CAPTURE_SETTLE_MS = 8000;
 // Tempo sem atividade que conta como "assentou". Conteúdo que entra até meio segundo depois de
 // uma animação terminar ainda é esperado; menos que isso pegava o vão entre etapas da página.
 export const CAPTURE_QUIET_MS = 500;
+// Página que pede quadro (requestAnimationFrame) ou muda o canvas em toda sonda por este tempo,
+// sem rede nem animação CSS finita, está num laço de jogo ou animação contínua: nunca assenta, e
+// cada print de jogo esperava os 8 s inteiros e voltava com "not settled", como se algo estivesse
+// errado (20 de 20 num chat real). Bem acima de animação de entrada de gráfico (Chart.js, 1 s) e
+// de transição feita em rAF, para não fotografá-las pela metade.
+export const CAPTURE_LOOP_MS = 2500;
 // Altura máxima do print de página inteira: além disso a imagem custa visão demais e o modelo
 // ainda a recebe reduzida.
 export const CAPTURE_MAX_PAGE_HEIGHT = 6000;
@@ -292,6 +302,14 @@ export const CAPTURE_MAX_PAGE_HEIGHT = 6000;
 // Trava de segurança ALTA apenas contra loop verdadeiramente infinito; o controle
 // real é o botão "Parar". Tarefas longas e legítimas rodam sem serem bloqueadas.
 export const MAX_LOOP_ITERATIONS = 100;
+// Chamadas seguidas recusadas pela trava de looping até a execução parar, com ou sem a trava
+// de iterações ligada: quem já recebeu "Loop detected" três vezes e repetiu não vai sair dali.
+export const BLOQUEIOS_PARA_PARAR = 3;
+// A mesma edição já aplicada este número de vezes é recusada sem gravar e conta como bloqueio.
+// O aviso `repeated_edit` (a partir de 2) não bastou: na 1.13.6 em teste, o modelo alternou
+// duas versões da mesma linha ~45 vezes, cada uma com o aviso, até o tempo acabar. Gravar
+// pela 4ª vez o mesmo trecho só acontece se ele foi desfeito três vezes no meio.
+export const EDICAO_REPETIDA_MAX = 3;
 
 // Cada análise tem escopo curto; este teto limita custo e loops sem desativar a proteção do pai.
 // Eram 12, e em conversas reais 8 de 12 subagentes bateram no teto com 16 a 32 leituras feitas
