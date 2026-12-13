@@ -2071,6 +2071,7 @@ const ERROS_NA_TELA: Array<[RegExp, (m: RegExpMatchArray) => string]> = [
   [/^old_text and new_text are identical/i, () => '↷ Nada a fazer: o trecho novo é igual ao antigo.'],
   [/^new_text is the same as old_text except/i, () => '↷ Edição sem mudança: o trecho novo só difere do antigo na quebra de linha do fim — nada foi gravado.'],
   [/^Empty old_text/i, () => '↷ Edição sem trecho de busca.'],
+  [/^edits arrived as a string/i, () => '↷ Lote de edições chegou em texto que não é JSON válido — nada foi aplicado.'],
   [/^Empty query/i, () => '↷ Busca sem termo.'],
   [/^Loop detected: this exact edit_file was already applied/i, () => '↷ Edição já aplicada e desfeita várias vezes — recusada para o agente parar de alternar entre versões.'],
   [/^Loop detected/i, () => '↷ Mesma chamada, mesmo resultado, de novo — bloqueada para o agente mudar de abordagem.'],
@@ -4094,10 +4095,23 @@ function ajustaTipos(name: string, args: any) {
     // Lista em texto JSON: `args: "[\"-e\", …]"` voltou "Invalid command or args" 11 vezes
     // seguidas numa execução real, e o modelo não percebeu o motivo.
     else if ((tipo === 'array' && texto.startsWith('[')) || (tipo === 'object' && texto.startsWith('{'))) {
-      try { const v = JSON.parse(texto); if (Array.isArray(v) === (tipo === 'array')) args[chave] = v; } catch { /* fica como veio */ }
+      const v = jsonDoModelo(texto, Object.keys(props[chave]?.items?.properties || props[chave]?.properties || {}));
+      if (v !== undefined && Array.isArray(v) === (tipo === 'array')) args[chave] = v;
     }
   }
   return args;
+}
+
+// O `edits` do edit_file chegou como texto 47 vezes num chat real, e em 45 delas com a aspa de
+// abertura da segunda chave faltando (`"new_text": "…",old_text":"…"`): o JSON não abria, o lote
+// virava "Empty old_text" e o agente acabou editando pelo PowerShell. Só se repõe a aspa das
+// chaves que o schema declara, e só depois de o JSON ter falhado como veio.
+function jsonDoModelo(texto: string, chaves: string[]) {
+  try { return JSON.parse(texto); } catch { /* tenta reparar */ }
+  if (!chaves.length) return undefined;
+  const nomes = chaves.map(c => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  try { return JSON.parse(texto.replace(new RegExp(`([,{]\\s*)(${nomes})"\\s*:`, 'g'), '$1"$2":')); }
+  catch { return undefined; }
 }
 
 // Caminho absoluto da pasta livre do agente, já criada; vazio quando desligada nos Ajustes.
@@ -4209,6 +4223,9 @@ async function runTool(name, args, workspace, toolCallId = '', execution?: ToolE
       return comAlteracao(res, args.filename);
     }
     if (name === 'edit_file') {
+      if (typeof args.edits === 'string' && args.edits.trim())
+        return JSON.stringify({ success: false, error: 'edits arrived as a string that is not valid JSON, so nothing was applied. ' +
+          'Send edits as a JSON array of {"old_text": …, "new_text": …} objects, not as a string — or use old_text/new_text for a single edit.' });
       const alvo = noAlcance(workspace, args.filename);
       const res = await window.electronAPI.editFile(alvo, args.old_text, args.new_text ?? '', !!args.replace_all,
         { edits: Array.isArray(args.edits) && args.edits.length ? args.edits : undefined });

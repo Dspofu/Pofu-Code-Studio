@@ -849,6 +849,14 @@ async function main() {
     assert.equal((await tool('capture_page', { url: url + '/lateral', full_page: 'True' })).image.height, 3000);
     const lista = data(await tool('execute_command', { command: 'node', args: '["-e", "console.log(6 * 7)"]' }));
     assert.match(String(lista.stdout), /42/, JSON.stringify(lista));
+    writeFileSync(join(workspace, 'lote-texto.js'), 'const a = 1;\nconst b = 2;\n');
+    const semAspa = '[{"new_text": "const a = 10;",old_text":"const a = 1;"},{"new_text": "const b = 20;",old_text":"const b = 2;"}]';
+    const lote = data(await tool('edit_file', { filename: 'lote-texto.js', edits: semAspa }));
+    assert.equal(lote.success, true, JSON.stringify(lote));
+    assert.equal(readFileSync(join(workspace, 'lote-texto.js'), 'utf8'), 'const a = 10;\nconst b = 20;\n');
+    const quebrado = data(await tool('edit_file', { filename: 'lote-texto.js', edits: '[{"old_text": "const a' }));
+    assert.match(quebrado.error, /edits arrived as a string that is not valid JSON/);
+    unlinkSync(join(workspace, 'lote-texto.js'));
   });
   await check('list_files de pasta que não existe devolve erro legível', async () => {
     const result = data(await tool('list_files', { subpath: 'pasta-que-nao-existe' }));

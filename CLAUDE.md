@@ -553,6 +553,12 @@ que a ausência dele.
   ou os mesmos pedaços de novo) e o spawn sem shell devolvia `ENOENT` — 5 vezes nas conversas
   reais, com o agente concluindo que o `git` não existia. Linha com espaço que não é um arquivo
   roda no shell e `args` é ignorado.
+- **Lista e objeto chegam como TEXTO JSON, às vezes quebrado** (`ajustaTipos`/`jsonDoModelo`):
+  num chat real o `edits` do `edit_file` veio como string 47 vezes, 45 delas sem a aspa de
+  abertura da segunda chave (`"new_text": "…",old_text":"…"`). O lote virava "Empty old_text"
+  e o agente passou a editar pelo PowerShell. A aspa é reposta só nas chaves que o schema
+  declara e só depois de o JSON falhar como veio; se nem assim abrir, o erro diz que o `edits`
+  é texto inválido, em vez de "Empty old_text".
 - **Subagente no limite de turnos escreve o relatório**: antes voltava só a última frase solta
   ("Let me verify…") e as leituras se perdiam; em conversas reais, 8 de 12 pararam assim. O
   turno final mantém as ferramentas no payload (prefixo em cache) e proíbe chamá-las.
