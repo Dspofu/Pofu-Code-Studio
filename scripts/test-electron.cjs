@@ -975,19 +975,20 @@ async function main() {
     assert.match(history.content, /POFU_HTTP_MIDDLE/);
     assert.equal(posts, 1);
   });
-  await check('chats mudam de posição pelos botões e por Alt+seta, e a ordem é salva', async () => {
+  await check('chats mudam de posição pelo menu ⋯ e por Alt+seta, e a ordem é salva', async () => {
     const ordem = () => js(`[...document.querySelectorAll('#chat-list-container .chat-item')].map(i => i.dataset.chatId)`);
     for (let i = 0; i < 2; i++) await js(`import('./out/renderer.js').then(m => { const s = m.activeChat(); s.messages.push({ role: 'user', content: 'x' }); }); document.querySelector('.btn-new-chat').click(); new Promise(r => setTimeout(r, 80))`);
     const antes = await ordem();
     assert.ok(antes.length >= 3);
     const ultimo = antes.at(-1);
-    await js(`document.querySelector('.chat-item[data-chat-id="${ultimo}"] .chat-move[title^="Mover para cima"]').click(); new Promise(r => setTimeout(r, 80))`);
+    await js(`document.querySelector('.chat-item[data-chat-id="${ultimo}"] .chat-more').click(); document.querySelector('#ctx-menu .chat-move[title^="Mover para cima"]').click(); new Promise(r => setTimeout(r, 80))`);
     let depois = await ordem();
     assert.equal(depois.at(-2), ultimo);
     await js(`document.querySelector('.chat-item[data-chat-id="${ultimo}"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true })); new Promise(r => setTimeout(r, 80))`);
     depois = await ordem();
     assert.equal(depois.at(-3), ultimo);
-    assert.equal(await js(`document.querySelector('#chat-list-container .chat-item .chat-move').disabled`), true, 'o primeiro não sobe');
+    assert.equal(await js(`document.querySelector('#chat-list-container .chat-item .chat-more').click(); const sobe = document.querySelector('#ctx-menu .chat-move').disabled; document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); sobe`), true, 'o primeiro não sobe');
+    assert.equal(await js(`!!document.getElementById('ctx-menu')`), false, 'Esc fecha o menu');
     const salvo = await js(`window.electronAPI.loadStore().then(s => Object.keys(s.chats))`);
     assert.deepEqual(salvo, depois);
   });

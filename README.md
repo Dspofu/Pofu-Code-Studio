@@ -109,15 +109,16 @@ O agente principal recebe os resultados e aplica as alterações. Os subagentes 
 - Use **Últimas mensagens** para voltar ao fim depois de rolar para cima. As quebras de linha aparecem durante a geração.
 - Numa resposta longa, o pedido que a originou fica fixo no topo do chat quando sai da tela; clique nele para voltar até a mensagem.
 - Digite `@` para mencionar um arquivo. Caminhos com espaços usam aspas. O clipe, arrastar e colar adicionam anexos. A miniatura de uma imagem, no compositor ou na mensagem enviada, abre a imagem em tela cheia com clique ou Enter, ampliada até ocupar a tela (no máximo 4x); clique ou Esc fecham.
-- A lixeira ao lado de cada conversa pede confirmação antes de apagá-la, porque não dá para desfazer.
-- Para mudar a ordem das conversas, use as setas ao lado do nome, **Alt+↑/↓** com a conversa em foco, ou arraste. A ordem fica salva.
+- Com muitas conversas, digite no campo **Filtrar conversas**, logo abaixo de **Novo chat**. O filtro procura no nome e ignora acentos e maiúsculas. **Esc** limpa o campo.
+- Passe o mouse sobre uma conversa para ver o lápis (renomear), a lixeira e o **⋯**. O **⋯**, ou o clique direito na conversa, abre um menu com **Renomear**, **Mover para cima**, **Mover para baixo** e **Apagar**. Apagar pede confirmação, porque não dá para desfazer.
+- Para mudar a ordem das conversas, use o menu **⋯**, **Alt+↑/↓** com a conversa em foco, ou arraste. A ordem fica salva.
 - Ajuste **Auto/Manual** e **Raciocínio** junto ao compositor. A troca de provedor fica bloqueada durante a geração.
 
 Durante a geração, a troca de chat e projeto fica bloqueada. Ao terminar ou parar, a navegação volta a funcionar. Rascunhos, anexos e mensagens ainda na fila ficam separados por conversa enquanto o app está aberto. Sem modelo configurado, o envio mantém o pedido no compositor.
 
 **Novo chat**, `/novo` e o comando remoto abrem uma conversa no mesmo projeto, com campo vazio e contexto zerado. As leituras da conversa anterior não autorizam sobrescrever arquivos na nova conversa. Se a conversa atual ainda está vazia (sem mensagens e sem rascunho), ela mesma é o chat novo: cliques seguidos não enchem a lista de conversas vazias.
 
-O botão ao lado do nome do app (ou **Ctrl+B**) oculta a barra lateral para dar mais espaço ao chat; o botão no topo, ou o mesmo atalho, a traz de volta. A escolha fica guardada.
+O botão ao lado do nome do app (ou **Ctrl+B**) oculta a barra lateral para dar mais espaço ao chat; o botão no topo, ou o mesmo atalho, a traz de volta. A escolha fica guardada. No rodapé da barra lateral ficam a versão instalada e os atalhos para o tema, o repositório no GitHub e as configurações (**Ctrl+,**).
 
 Avisos que não fazem parte da conversa — configurações salvas, pasta escolhida, conexão de servidores MCP — aparecem como notificação no canto da tela e somem sozinhos. No chat ficam só os eventos da tarefa, como geração interrompida, resposta cortada ou ação rejeitada.
 
@@ -132,6 +133,10 @@ A consulta do modelo tem prazo de cinco segundos. Sem metadados, o agente usa um
 ![Progresso confirmado pela API, com percentual, tokens e cache de demonstração](docs/img/studio-conversation-wait.png)
 
 O nível de raciocínio usa as capacidades anunciadas pelo servidor. Quando elas não estão disponíveis, o menu oferece os níveis para você escolher; se a API recusar um ajuste, o Studio tenta uma alternativa indicada pelo erro ou reenvia sem esse ajuste.
+
+### Tema claro e escuro
+
+O Studio abre no tema escuro. O ícone de sol/lua no rodapé da barra lateral alterna entre claro e escuro. Em **Configurações → Ajustes → Aparência**, escolha **Escuro**, **Claro** ou **Sistema**, que acompanha o claro/escuro do sistema operacional. A troca vale na hora, sem **Salvar e Fechar**, e continua ao reabrir o app. Os blocos de código, diffs e cartões de ferramenta mudam junto com o tema.
 
 ## Consumo ao lado do contexto
 
@@ -230,7 +235,7 @@ Cada captura autoriza uma ação durante dois minutos. Depois, a ferramenta devo
 
 ### MCP, instruções e skills
 
-Em **Configurações → Servidores MCP**, clique em **+ Adicionar** e escolha o tipo:
+Em **Configurações → Servidores MCP**, clique em **Adicionar servidor** e escolha o tipo:
 
 ![Aba Servidores MCP com um servidor conectado e outro desligado](docs/img/studio-mcp.png)
 

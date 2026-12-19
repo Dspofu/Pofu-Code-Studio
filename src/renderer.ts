@@ -134,9 +134,11 @@ function renderFila() {
     texto.innerText = resumo;
     texto.title = resumo;
     const rm = document.createElement('button');
+    rm.type = 'button';
     rm.className = 'attach-remove';
-    rm.innerText = '×';
+    rm.innerHTML = iconeSvg('close', 13);
     rm.title = 'Tirar da fila';
+    rm.setAttribute('aria-label', 'Tirar da fila');
     rm.addEventListener('click', () => { filaMensagens.splice(i, 1); renderFila(); updateInputState(); });
     chip.append(icone, texto, rm);
     caixa.appendChild(chip);
@@ -370,10 +372,11 @@ function renderSkillList() {
     liga.append(check, slider);
 
     const remove = document.createElement('button');
+    remove.type = 'button';
     remove.className = 'btn-icon';
-    remove.style.cssText = 'border:none;padding:4px 8px;font-size:0.75rem;';
-    remove.innerText = '✕';
+    remove.innerHTML = iconeSvg('trash', 15);
     remove.title = 'Remover skill';
+    remove.setAttribute('aria-label', `Remover a skill ${skill.name}`);
     remove.addEventListener('click', () => {
       state.settings.skills = state.settings.skills.filter(k => k.id !== skill.id);
       renderSkillList(); persist();
@@ -950,8 +953,12 @@ function renderProcessList() {
     container.innerHTML = '';
     for (const k in procRows) delete procRows[k];
     const empty = document.createElement('div');
-    empty.className = 'proc-empty';
-    empty.innerText = 'Nenhum processo foi iniciado nesta sessão.';
+    empty.className = 'proc-empty estado-vazio';
+    empty.innerHTML = iconeSvg('square-terminal', 30);
+    const titulo = document.createElement('strong'); titulo.textContent = 'Nenhum processo nesta sessão';
+    const texto = document.createElement('p');
+    texto.textContent = 'Servidores, builds e watchers que o agente deixar rodando aparecem aqui, com a saída ao vivo e o botão de parar.';
+    empty.append(titulo, texto);
     container.appendChild(empty);
     return;
   }
@@ -1146,6 +1153,7 @@ function migraSettings(salvas) {
   if (s.execMode !== 'manual' && s.execMode !== 'auto') s.execMode = DEFAULT_SETTINGS.execMode;
   s.customPrompt = String(s.customPrompt || '');
   if (s.promptMode !== 'append' && s.promptMode !== 'replace') s.promptMode = DEFAULT_SETTINGS.promptMode;
+  if (!['dark', 'light', 'system'].includes(s.theme)) s.theme = DEFAULT_SETTINGS.theme;
   // Skill sem conteúdo (store editado à mão, importação interrompida) entraria no prompt
   // como um cabeçalho solto, que só confunde o modelo.
   s.skills = (Array.isArray(s.skills) ? s.skills : [])
@@ -1283,16 +1291,24 @@ function moveChat(id: string, destino: number) {
   q<HTMLElement>(`.chat-item[data-chat-id="${CSS.escape(id)}"]`, el('chat-list-container'))?.scrollIntoView({ block: 'nearest' });
 }
 
+let filtroChats = '';
+const semAcento = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
 function renderChatList() {
   const container = el('chat-list-container');
   container.innerHTML = '';
   const ordem = Object.keys(state.chats);
+  let visiveis = 0;
 
   ordem.forEach((id, pos) => {
     const chat = state.chats[id];
     const item = document.createElement('div');
     item.className = `chat-item ${id === state.activeChatId ? 'active' : ''}`;
     item.dataset.chatId = id;
+    // Escondido em vez de pulado: o índice de cada item continua sendo a posição na ordem
+    // completa, que é o que o moveChat e o arrastar usam.
+    item.hidden = !!filtroChats && !semAcento(chat.name).includes(filtroChats);
+    if (!item.hidden) visiveis++;
     item.draggable = true;
     item.addEventListener('dragstart', (e) => {
       e.dataTransfer.setData('application/x-pofu-chat', id);
@@ -1343,38 +1359,143 @@ function renderChatList() {
     actions.className = 'chat-item-actions';
 
     const rename = document.createElement('button');
+    rename.type = 'button';
     rename.className = 'chat-action';
     rename.title = 'Renomear chat';
-    rename.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+    rename.innerHTML = iconeSvg('pencil', 13);
     rename.addEventListener('click', (e) => { e.stopPropagation(); beginRenameChat(id, nameSpan); });
 
-    for (const [dir, icone, titulo] of [[-1, 'chevron-up', 'Mover para cima'], [1, 'chevron-down', 'Mover para baixo']] as const) {
-      const mover = document.createElement('button');
-      mover.type = 'button';
-      mover.className = 'chat-action chat-move';
-      mover.title = `${titulo} (Alt+${dir < 0 ? '↑' : '↓'} · ou arraste)`;
-      mover.innerHTML = iconeSvg(icone);
-      mover.disabled = dir < 0 ? pos === 0 : pos === ordem.length - 1;
-      mover.addEventListener('click', (e) => { e.stopPropagation(); moveChat(id, pos + dir); });
-      actions.appendChild(mover);
-    }
-    actions.appendChild(rename);
-
     const del = document.createElement('button');
+    del.type = 'button';
     del.className = 'chat-action chat-delete';
     del.title = 'Apagar chat';
-    del.innerHTML = iconeSvg('trash');
+    del.innerHTML = iconeSvg('trash', 14);
     del.addEventListener('click', (e) => {
       e.stopPropagation();
       confirmaApagarChat(id);
     });
-    actions.appendChild(del);
+
+    const mais = document.createElement('button');
+    mais.type = 'button';
+    mais.className = 'chat-action chat-more';
+    mais.title = 'Mais ações';
+    mais.setAttribute('aria-label', `Mais ações de ${chat.name}`);
+    mais.setAttribute('aria-haspopup', 'menu');
+    mais.innerHTML = iconeSvg('more', 15);
+    mais.addEventListener('click', (e) => { e.stopPropagation(); abreMenuChat(id, mais); });
+    actions.append(rename, del, mais);
     item.appendChild(actions);
 
+    item.addEventListener('contextmenu', (e) => { e.preventDefault(); abreMenuChat(id, mais, { x: e.clientX, y: e.clientY }); });
     item.addEventListener('click', () => { if (id !== state.activeChatId) switchChat(id); });
     container.appendChild(item);
   });
+  if (filtroChats && !visiveis) {
+    const vazio = document.createElement('p');
+    vazio.className = 'chat-list-vazio';
+    vazio.textContent = 'Nenhuma conversa com esse nome.';
+    container.appendChild(vazio);
+  }
   updateChatNavigation();
+}
+
+function abreMenuChat(id: string, origem: HTMLElement, ponto?: { x: number, y: number }) {
+  const ordem = Object.keys(state.chats);
+  const pos = ordem.indexOf(id);
+  if (pos < 0) return;
+  const linha = () => q<HTMLElement>(`.chat-item[data-chat-id="${CSS.escape(id)}"] .chat-name`, el('chat-list-container'));
+  abreMenu([
+    { rotulo: 'Renomear', icone: 'pencil', acao: () => { const nome = linha(); if (nome) beginRenameChat(id, nome); } },
+    { rotulo: 'Mover para cima', icone: 'arrow-up', atalho: 'Alt+↑', classe: 'chat-move', titulo: 'Mover para cima (Alt+↑ · ou arraste)', desligado: pos === 0, acao: () => moveChat(id, pos - 1) },
+    { rotulo: 'Mover para baixo', icone: 'arrow-down', atalho: 'Alt+↓', classe: 'chat-move', titulo: 'Mover para baixo (Alt+↓ · ou arraste)', desligado: pos === ordem.length - 1, acao: () => moveChat(id, pos + 1) },
+    'sep',
+    { rotulo: 'Apagar', icone: 'trash', perigo: true, desligado: isRunning, acao: () => confirmaApagarChat(id) },
+  ], origem, ponto, origem.closest<HTMLElement>('.chat-item'));
+}
+
+type ItemMenu = 'sep' | { rotulo: string, icone: string, acao: () => void, atalho?: string, titulo?: string, classe?: string, perigo?: boolean, desligado?: boolean };
+let fechaMenuAberto: (() => void) | null = null;
+let menuFechadoPor: { origem: HTMLElement, quando: number } | null = null;
+// Um menu por vez; fecha com Esc, clique fora, rolagem, janela redimensionada ou sem foco, e
+// devolve o foco a quem abriu.
+function abreMenu(itens: ItemMenu[], origem: HTMLElement, ponto?: { x: number, y: number }, dono?: HTMLElement | null) {
+  fechaMenuAberto?.();
+  // O pointerdown no ⋯ fecha o menu antes do click chegar; sem isto o click o reabriria.
+  if (!ponto && menuFechadoPor?.origem === origem && performance.now() - menuFechadoPor.quando < 400) return;
+  const menu = document.createElement('div');
+  menu.className = 'ctx-menu';
+  menu.id = 'ctx-menu';
+  menu.setAttribute('role', 'menu');
+  const fecha = (devolveFoco = true) => {
+    if (fechaMenuAberto !== fecha) return;
+    fechaMenuAberto = null;
+    menu.remove();
+    dono?.classList.remove('menu-aberto');
+    document.removeEventListener('pointerdown', fora, true);
+    document.removeEventListener('keydown', teclas, true);
+    document.removeEventListener('scroll', rolou, true);
+    window.removeEventListener('resize', semFoco);
+    window.removeEventListener('blur', semFoco);
+    if (devolveFoco && origem.isConnected) origem.focus();
+  };
+  const fora = (e: PointerEvent) => {
+    if (menu.contains(e.target as Node)) return;
+    if (origem.contains(e.target as Node)) menuFechadoPor = { origem, quando: performance.now() };
+    fecha(false);
+  };
+  const semFoco = () => fecha(false);
+  // Só a rolagem que leva o botão embora fecha: o chat rola sozinho enquanto o modelo responde.
+  const rolou = (e: Event) => { if (e.target === document || (e.target as Node).contains?.(origem)) fecha(false); };
+  const teclas = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); fecha(); return; }
+    if (e.key === 'Tab') { fecha(false); return; }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+    e.preventDefault(); e.stopPropagation();
+    const ativos = [...menu.querySelectorAll<HTMLButtonElement>('.ctx-item:not(:disabled)')];
+    if (!ativos.length) return;
+    const i = ativos.indexOf(document.activeElement as HTMLButtonElement);
+    const prox = e.key === 'Home' ? 0 : e.key === 'End' ? ativos.length - 1
+      : e.key === 'ArrowDown' ? (i + 1) % ativos.length : (i <= 0 ? ativos.length - 1 : i - 1);
+    ativos[prox].focus();
+  };
+  for (const it of itens) {
+    if (it === 'sep') {
+      const sep = document.createElement('div');
+      sep.className = 'ctx-sep';
+      sep.setAttribute('role', 'separator');
+      menu.appendChild(sep);
+      continue;
+    }
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('role', 'menuitem');
+    b.className = 'ctx-item' + (it.perigo ? ' perigo' : '') + (it.classe ? ' ' + it.classe : '');
+    if (it.titulo) b.title = it.titulo;
+    b.disabled = !!it.desligado;
+    b.innerHTML = iconeSvg(it.icone, 15);
+    const rotulo = document.createElement('span');
+    rotulo.textContent = it.rotulo;
+    b.appendChild(rotulo);
+    if (it.atalho) { const k = document.createElement('small'); k.textContent = it.atalho; b.appendChild(k); }
+    b.addEventListener('click', (e) => { e.stopPropagation(); fecha(false); it.acao(); });
+    menu.appendChild(b);
+  }
+  document.body.appendChild(menu);
+  // Antes de medir: o ⋯ só existe na tela com a linha em hover ou com o menu aberto.
+  dono?.classList.add('menu-aberto');
+  const r = origem.getBoundingClientRect();
+  const largura = menu.offsetWidth, altura = menu.offsetHeight;
+  let x = ponto ? ponto.x : r.left, y = ponto ? ponto.y : r.bottom + 4;
+  if (y + altura > innerHeight - 8) y = (ponto ? ponto.y : r.top - 4) - altura;
+  menu.style.left = Math.round(Math.min(Math.max(8, x), innerWidth - largura - 8)) + 'px';
+  menu.style.top = Math.round(Math.max(8, y)) + 'px';
+  fechaMenuAberto = fecha;
+  document.addEventListener('pointerdown', fora, true);
+  document.addEventListener('keydown', teclas, true);
+  document.addEventListener('scroll', rolou, true);
+  window.addEventListener('resize', semFoco);
+  window.addEventListener('blur', semFoco);
+  menu.querySelector<HTMLButtonElement>('.ctx-item:not(:disabled)')?.focus();
 }
 
 function updateChatNavigation() {
@@ -1597,7 +1718,7 @@ function updateWelcome() {
     }
   }
   el('welcome-path').innerText = chat.path ? 'Projeto pronto para começar.' : 'Comece escolhendo uma pasta.';
-  el('welcome-folder').innerText = chat.path ? 'Trocar projeto ↗' : 'Abrir projeto ↗';
+  el('welcome-folder').innerText = chat.path ? 'Trocar projeto' : 'Abrir projeto';
 }
 
 let syncMentionHighlight = () => {};
@@ -1882,6 +2003,32 @@ function logSystem(text) {
   scrollChat();
 }
 
+// O 'system' segue o sistema pelo prefers-color-scheme, que no Electron obedece ao
+// nativeTheme.themeSource: por isso o main recebe a escolha e o 'change' reaplica o tema.
+const temaClaroDoSistema = matchMedia('(prefers-color-scheme: light)');
+function aplicaTema() {
+  const tema = state.settings.theme;
+  const claro = tema === 'light' || (tema === 'system' && temaClaroDoSistema.matches);
+  document.documentElement.dataset.theme = claro ? 'light' : 'dark';
+  try { localStorage.setItem('pofu.tema', tema); } catch { /* armazenamento indisponível */ }
+  const botao = el('btn-theme');
+  if (botao) {
+    poeIcone(botao, claro ? 'moon' : 'sun', 16);
+    botao.title = claro ? 'Tema escuro' : 'Tema claro';
+  }
+  for (const b of document.querySelectorAll<HTMLElement>('[data-theme-opt]')) {
+    const marcado = b.dataset.themeOpt === tema;
+    b.classList.toggle('on', marcado);
+    b.setAttribute('aria-checked', String(marcado));
+  }
+}
+function escolheTema(tema: Tema) {
+  state.settings.theme = tema;
+  aplicaTema();
+  void window.electronAPI.setTheme(tema);
+  persist().catch(() => notifica('Não foi possível salvar o tema escolhido.', 'erro'));
+}
+
 type TomAviso = 'info' | 'ok' | 'erro';
 // O mesmo texto repetido (MCP reconectando a cada "Salvar") renova o aviso em vez de empilhar.
 function notifica(texto: string, tom: TomAviso = 'info') {
@@ -1894,15 +2041,17 @@ function notifica(texto: string, tom: TomAviso = 'info') {
     toast.className = 'toast';
     toast.dataset.texto = texto;
     toast.setAttribute('role', tom === 'erro' ? 'alert' : 'status');
+    const icone = document.createElement('span'); icone.className = 'toast-icone';
     const corpo = document.createElement('span'); corpo.className = 'toast-texto'; corpo.textContent = texto;
-    const x = document.createElement('button'); x.type = 'button'; x.className = 'toast-fechar'; x.title = 'Fechar'; x.setAttribute('aria-label', 'Fechar aviso'); x.textContent = '×';
+    const x = document.createElement('button'); x.type = 'button'; x.className = 'toast-fechar'; x.title = 'Fechar'; x.setAttribute('aria-label', 'Fechar aviso'); x.innerHTML = iconeSvg('close', 14);
     x.addEventListener('click', () => fecha(toast));
-    toast.append(corpo, x);
+    toast.append(icone, corpo, x);
     area.appendChild(toast);
     const visiveis = area.querySelectorAll<HTMLElement>('.toast:not(.saindo)');
     if (visiveis.length > 4) fecha(visiveis[0]);
   }
   toast.dataset.tom = tom;
+  poeIcone(q<HTMLElement>('.toast-icone', toast), tom === 'ok' ? 'circle-check' : tom === 'erro' ? 'alert' : 'info', 15);
   clearTimeout(Number(toast.dataset.timer));
   toast.dataset.timer = String(setTimeout(() => fecha(toast), tom === 'erro' ? 9000 : 4500));
 }
@@ -6036,9 +6185,11 @@ function renderAttachments() {
     size.className = 'attach-size';
     size.innerText = fmtSize(a.size) + (a.truncated ? ' • truncado' : '') + (a.binary ? ' • binário' : '');
     const rm = document.createElement('button');
+    rm.type = 'button';
     rm.className = 'attach-remove';
-    rm.innerText = '×';
+    rm.innerHTML = iconeSvg('close', 13);
     rm.title = 'Remover';
+    rm.setAttribute('aria-label', `Remover ${a.name}`);
     rm.addEventListener('click', () => { pendingAttachments.splice(i, 1); renderAttachments(); });
     chip.append(icon, name, size, rm);
     caixa.appendChild(chip);
@@ -6795,7 +6946,9 @@ function wireEvents() {
   inputEl.addEventListener('keyup', (e) => {
     if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) updateMentionMenu();
   });
-  inputEl.addEventListener('blur', () => setTimeout(closeMention, 120));
+  // O atraso deixa o clique no item chegar; se o foco voltou nesse meio-tempo, o menu é de
+  // uma menção nova e não pode ser fechado pelo blur antigo.
+  inputEl.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== inputEl) closeMention(); }, 120));
 
   // Anexar arquivos: botão + seletor nativo
   const fileInput = el('file-input');
@@ -6853,11 +7006,22 @@ function wireEvents() {
   el('btn-sidebar-hide').addEventListener('click', () => { ocultaSidebar(true); el('btn-sidebar-show').focus(); });
   el('btn-sidebar-show').addEventListener('click', () => { ocultaSidebar(false); el('btn-sidebar-hide').focus(); });
   document.addEventListener('keydown', (e: KeyboardEvent) => {
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b' && !document.querySelector('.modal-overlay.active, .modal.active')) {
-      e.preventDefault();
-      ocultaSidebar(!document.body.classList.contains('sidebar-oculta'));
-    }
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || document.querySelector('.modal-overlay.active, .modal.active')) return;
+    if (e.key.toLowerCase() === 'b') { e.preventDefault(); ocultaSidebar(!document.body.classList.contains('sidebar-oculta')); }
+    if (e.key === ',') { e.preventDefault(); el('btn-open-settings').click(); }
   });
+
+  const filtro = el('chat-filter') as HTMLInputElement;
+  filtro.addEventListener('input', () => { filtroChats = semAcento(filtro.value.trim()); renderChatList(); });
+  filtro.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && filtro.value) { e.stopPropagation(); filtro.value = ''; filtroChats = ''; renderChatList(); }
+  });
+
+  temaClaroDoSistema.addEventListener('change', () => { if (state.settings.theme === 'system') aplicaTema(); });
+  el('btn-theme').addEventListener('click', () => escolheTema(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'));
+  for (const b of document.querySelectorAll<HTMLElement>('[data-theme-opt]')) {
+    b.addEventListener('click', () => escolheTema(b.dataset.themeOpt as Tema));
+  }
 
   // Abas do modal
   const tabButtons = document.querySelectorAll('.nav-tab-btn');
@@ -7078,7 +7242,7 @@ async function loadAppInfo() {
   // "Pingo" de versão na sidebar + cards de "Informação do produto" (aba Visão geral).
   // O get-app-info devolve { githubUrl, version, name, author, license } lidos do package.json.
   const dot = el('info-version-dot');
-  if (dot && appInfo.version) dot.title = `Versão: ${appInfo.version}`;
+  if (dot && appInfo.version) { dot.textContent = `Pofu Studio ${appInfo.version}`; dot.title = `Versão instalada: ${appInfo.version}`; }
   const ver = el('info-version');
   if (ver && appInfo.version) ver.innerText = appInfo.version;
   const nome = el('info-product-name');
@@ -7414,6 +7578,9 @@ async function initRemoteControl() {
 }
 async function init() {
   await loadPersisted();
+  aplicaTema();
+  // Grava o tema.txt do main também para quem veio de uma versão sem ele.
+  void window.electronAPI.setTheme(state.settings.theme);
   wireEvents();
   renderChatList();
   renderActiveChat();

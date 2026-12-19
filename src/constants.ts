@@ -108,6 +108,7 @@ export const DEFAULT_SETTINGS: Settings = {
   customPrompt: '',
   promptMode: 'append',
   skills: [],
+  theme: 'dark',
   // Nenhum servidor MCP de fábrica: cada ferramenta deles vai em toda requisição.
   mcpConfig: ''
 };

@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0. See /LICENSE and /NOTICE.
 // Source: https://github.com/Dspofu/Pofu-Code-Studio
 
-import { app, BrowserWindow, ipcMain, dialog, shell, Menu, clipboard, Notification, nativeImage, safeStorage, desktopCapturer, screen, globalShortcut, session } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, shell, Menu, clipboard, Notification, nativeImage, nativeTheme, safeStorage, desktopCapturer, screen, globalShortcut, session } from 'electron';
 import { dirname, join, relative, resolve, isAbsolute } from 'path';
 import { readdirSync, readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync, statSync, realpathSync, openSync, fstatSync, closeSync, readSync } from 'fs';
 import { randomUUID } from 'node:crypto';
@@ -93,13 +93,31 @@ const iconePath = join(__dirname, '..', 'assets', 'icon.png');
 // então nesses dois casos a opção continua sendo a única fonte do ícone.
 const iconeDaJanela = (isWindows && app.isPackaged) ? undefined : iconePath;
 
+// O tema mora também num arquivo próprio porque a janela nasce antes de o renderer ler o
+// store: sem isto, quem usa o claro via um quadro escuro a cada abertura. Ler o
+// app-store.json aqui não serve — com conversas longas ele passa de dezenas de MB.
+const temaPath = () => join(app.getPath('userData'), 'tema.txt');
+const FUNDO_DO_TEMA = { dark: '#141713', light: '#f3f5f0' };
+function aplicaTemaNativo(tema: unknown) {
+  nativeTheme.themeSource = tema === 'light' || tema === 'system' ? tema : 'dark';
+  return nativeTheme.shouldUseDarkColors ? FUNDO_DO_TEMA.dark : FUNDO_DO_TEMA.light;
+}
+ipcMain.handle('set-theme', (event, tema) => {
+  if (!mainSender(event)) return;
+  const fundo = aplicaTemaNativo(tema);
+  mainWindow?.setBackgroundColor(fundo);
+  try { writeFileSync(temaPath(), nativeTheme.themeSource, 'utf-8'); } catch { /* só custa o quadro escuro na próxima abertura */ }
+});
+
 function createWindow() {
+  let fundo = FUNDO_DO_TEMA.dark;
+  try { fundo = aplicaTemaNativo(readFileSync(temaPath(), 'utf-8').trim()); } catch { /* primeira abertura: escuro */ }
   mainWindow = new BrowserWindow({
     width: 1380,
     minWidth: 760,
     height: 860,
     minHeight: 560,
-    backgroundColor: '#121710',
+    backgroundColor: fundo,
     icon: iconeDaJanela,
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),

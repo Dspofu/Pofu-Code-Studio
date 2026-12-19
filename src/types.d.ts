@@ -17,6 +17,7 @@ type ExecMode = 'manual' | 'auto';
 
 /** O que fazer com as instruções que o usuário escreveu nas configurações. */
 type PromptMode = 'append' | 'replace';
+type Tema = 'dark' | 'light' | 'system';
 
 /**
  * Instruções importadas de um arquivo (o SKILL.md do Claude Code e afins). O conteúdo
@@ -107,6 +108,8 @@ interface Settings {
   /** JSON dos servidores MCP como o usuário escreveu ({ "mcpServers": {…} }). Texto, não
    *  objeto: preserva a formatação e os comentários de quem colou do README. */
   mcpConfig?: string;
+  /** Tema da interface; 'system' acompanha o claro/escuro do sistema operacional. */
+  theme: Tema;
 }
 
 /** Estado de um servidor MCP no processo main. */
@@ -333,6 +336,7 @@ interface ElectronAPI {
   stopProcess(pid: number): Promise<any>;
   clearFinishedProcesses(): Promise<any>;
   getAppInfo(): Promise<{ githubUrl: string; version: string; name: string; author: string; license: string }>;
+  setTheme(tema: Tema): Promise<void>;
   checkUpdate(): Promise<any>;
   installUpdate(): Promise<{ success: boolean; error?: string; manual?: boolean; cancelado?: boolean; metodo?: string }>;
   cancelUpdate(): Promise<{ success: boolean }>;

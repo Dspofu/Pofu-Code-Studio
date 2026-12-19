@@ -153,7 +153,9 @@ async function main() {
     await type(''); await js("document.querySelector('#attachments .attach-remove').click()"); hold = false;
     await js("document.getElementById('btn-send').click()"); await until("document.getElementById('chat-box').textContent.includes('RESPOSTA CONTINUE_EM_FILA')"); await idle();
     assert.equal((await snapshot()).queued, 0); assert.equal(requests.length, before + 1);
-    assert.equal(requests.at(-1).messages.findLast(m => m.role === 'user').content, 'CONTINUE_EM_FILA');
+    // Escrita durante a geração, ela vai ao modelo com a NOTA_DURANTE_EXECUCAO, que fica só no payload.
+    assert.match(requests.at(-1).messages.findLast(m => m.role === 'user').content, /^CONTINUE_EM_FILA\n\n\[System: The user sent this message while you were working\./);
+    assert.equal(await js("[...document.querySelectorAll('#chat-box .message.user')].some(m => m.textContent.includes('[System:'))"), false);
     assert.equal(await js("document.querySelector('.btn-new-chat').disabled"), false);
   });
   await check('modais respondem a Esc, contêm Tab e devolvem o foco sem alterar a conexão', async () => {

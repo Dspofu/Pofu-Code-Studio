@@ -45,6 +45,7 @@ const api: ElectronAPI = {
   stopProcess: (pid) => ipcRenderer.invoke('stop-process', pid),
   clearFinishedProcesses: () => ipcRenderer.invoke('clear-finished-processes'),
   getAppInfo: () => ipcRenderer.invoke('get-app-info'),
+  setTheme: (tema) => ipcRenderer.invoke('set-theme', tema),
   checkUpdate: () => ipcRenderer.invoke('check-update'),
   installUpdate: () => ipcRenderer.invoke('install-update'),
   cancelUpdate: () => ipcRenderer.invoke('cancel-update'),
