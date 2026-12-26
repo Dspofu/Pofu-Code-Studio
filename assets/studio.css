@@ -320,14 +320,56 @@ header h2 { color: var(--text); font-size: 14px; margin-top: 3px; overflow: hidd
 .message.user { max-width: 85%; background: var(--user-bubble); border: 1px solid var(--user-bubble-line); color: var(--text); box-shadow: none; border-radius: 15px 15px 4px 15px; padding: 14px 19px; }
 .msg-action-btn { height: 24px; padding: 0 9px; border-radius: 7px; background: var(--surface); border-color: var(--border-2); color: var(--muted); box-shadow: var(--shadow-sm); }
 .msg-action-btn:hover { background: var(--surface-2); color: var(--text); }
-.tool-card, .tool-log, .reasoning { max-width: 100%; border-color: var(--border); background: var(--surface); border-radius: 10px; }
-/* overflow: hidden recorta o cabeçalho na borda arredondada; sem o flex-shrink, o #chat-box
-   (coluna flex que rola) encolhia o cartão até a altura das bordas. */
-.tool-card { width: 100%; overflow: hidden; flex-shrink: 0; }
-.tool-card.viva { border-left-color: var(--warn); }
-.tool-card.viva .tool-head { color: var(--warn-text); }
-.tool-card-header, .tool-head { background: var(--surface-2); color: var(--text); }
-.reasoning { background: transparent; border-style: dashed; border-color: var(--border-2); }
+/* Andamento no estilo de terminal: cada chamada é uma linha e o resumo vem embaixo dela. O
+   detalhe (argumentos, resultado, diff) só aparece aberto; print, subagentes e a escrita ao
+   vivo ficam sempre à vista. Sem o flex-shrink, o #chat-box encolhia os itens. */
+.tool-log { max-width: 100%; border-color: var(--border); background: var(--surface); border-radius: 10px; }
+.tool-card, .tool-grupo { align-self: flex-start; width: 100%; max-width: 100%; min-width: 0; flex-shrink: 0; border-radius: 10px; }
+.tool-head { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 4px 8px; border-radius: 8px; color: var(--text); font-size: 12.5px; cursor: pointer; }
+.tool-head:hover { background: var(--surface-2); }
+.tool-head:focus-visible { outline: 2px solid var(--accent-2); outline-offset: -2px; }
+.tool-title { flex: none; font-weight: 600; }
+.tool-alvo { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 12px "Cascadia Mono", Consolas, ui-monospace, monospace; }
+.tool-mudou { display: inline-flex; flex: none; gap: 6px; font: 600 11.5px "Cascadia Mono", Consolas, ui-monospace, monospace; }
+.tool-mudou:empty { display: none; }
+.tool-seta { display: inline-flex; flex: none; margin-left: auto; color: var(--muted-2); opacity: 0; transition: transform .15s, opacity .15s; }
+.tool-head:hover .tool-seta, .tool-head:focus-visible .tool-seta, .aberto > .tool-head .tool-seta { opacity: 1; }
+.aberto > .tool-head .tool-seta { transform: rotate(180deg); }
+.tool-resumo { display: flex; gap: 8px; min-width: 0; padding: 0 8px 2px 18px; color: var(--muted-2); font-size: 12px; line-height: 1.5; }
+.tool-resumo::before { content: '⎿'; flex: none; width: 12px; opacity: .7; }
+.tool-resumo { overflow-wrap: anywhere; white-space: pre-wrap; }
+.tool-card[data-estado="erro"] > .tool-resumo { color: var(--danger-text); }
+.tool-card[data-estado="erro"] > .tool-head .tool-icon { color: var(--danger); background: var(--danger-soft); }
+.tool-card[data-estado="aviso"] > .tool-resumo { color: var(--warn-text); }
+.tool-card:not(.aberto) > .tool-arg, .tool-card:not(.aberto) > .tool-result, .tool-card:not(.aberto) > .diff-box { display: none; }
+.tool-card.aberto { border: 1px solid var(--border); background: var(--surface); overflow: hidden; }
+.tool-card.aberto > .tool-resumo { padding-bottom: 8px; }
+.tool-card.aberto > .tool-arg { border-top: 1px solid var(--border); }
+/* O diff já traz o trecho antigo e o novo. */
+.tool-card[data-snapshot-id] > .tool-arg, .tool-card[data-snapshot-id] > .tool-result { display: none; }
+.tool-card > .tool-progresso { border-top: 0; padding: 2px 8px 4px 38px; }
+.tool-card > .tool-previa { margin: 2px 8px 6px 38px; border: 1px solid var(--border); border-radius: 8px; }
+.tool-card > .tool-shot, .tool-card > .tool-shot-faltando { border-top: 0; padding: 6px 8px 8px 38px; }
+.tool-card > .tool-shot img { max-height: 320px; width: auto; }
+.tool-card > .subagents-panel { padding: 0 8px 0 38px; }
+.tool-grupo-corpo { display: none; flex-direction: column; gap: 6px; margin: 4px 0 4px 18px; padding-left: 12px; border-left: 1px solid var(--border-2); }
+.tool-grupo.aberto > .tool-grupo-corpo { display: flex; }
+.tool-grupo .tool-mudou { color: var(--danger-text); }
+.tool-grupo .tool-card .tool-mudou { color: inherit; }
+/* Uma sequência de chamadas é um bloco só: o espaço do #chat-box é o de entre mensagens. */
+#chat-box > :is(.tool-card, .tool-grupo, .reasoning) + :is(.tool-card, .tool-grupo, .reasoning) { margin-top: -14px; }
+#chat-box > .message.agent + :is(.tool-card, .tool-grupo) { margin-top: -10px; }
+
+.reasoning { align-self: flex-start; width: 100%; max-width: 100%; min-width: 0; flex-shrink: 0; padding: 0 8px; color: var(--muted-2); font-size: 12px; }
+.reasoning summary { width: fit-content; padding: 2px 0; cursor: pointer; font-style: italic; }
+.reasoning summary:hover { color: var(--text); }
+.reasoning-body { margin-top: 4px; padding-left: 12px; border-left: 2px solid var(--border-2); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+/* Só as últimas linhas enquanto pensa: aberto inteiro, empurrava a conversa e depois encolhia
+   de uma vez. O column-reverse mantém o fim à vista sem rolar por script. */
+.reasoning.viva .reasoning-body { display: flex; flex-direction: column-reverse; max-height: 6em; overflow: hidden; }
+
+.fim-execucao { align-self: flex-start; margin-top: -10px; padding: 0 8px; color: var(--muted-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+
 .md-body h1, .md-body h2, .md-body h3, .md-body h4 { color: var(--text); }
 .md-body pre, .code-block pre { border: 1px solid var(--border); border-radius: 10px; background: var(--code-bg); }
 .code-block .code-header { background: var(--code-head); border-color: var(--border); color: var(--muted-2); }
@@ -668,14 +710,19 @@ button.usage-meter { cursor: pointer; }
 .update-error { margin: 0; padding: 10px 12px; border: 1px solid var(--danger-line); border-left: 3px solid var(--danger); border-radius: 8px; background: var(--danger-soft); color: var(--danger-text); font-size: 12px; overflow-wrap: anywhere; }
 .update-footer { align-items: center; gap: 10px; }
 .update-footer .update-link { margin-right: auto; font-size: 12px; }
-.typing-indicator > span { background: var(--muted-2); }
-.typing-progresso { margin-left: 10px; align-self: center; font-size: 11px; color: var(--muted-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.typing-nota .typing-progresso { margin-left: 0; align-self: auto; }
-.typing-nota { min-width: 0; overflow-wrap: anywhere; }
-.typing-indicator > span { flex-shrink: 0; }
-.typing-indicator .typing-relogio { font-size: 11px; font-variant-numeric: tabular-nums; }
-.typing-indicator.com-nota { background: var(--surface); }
-.typing-indicator.typing-slow { border-color: var(--warn-line); }
+.atividade { margin-bottom: 10px; padding: 0 4px; }
+.atividade[hidden] { display: none; }
+.atividade-linha { display: flex; align-items: center; gap: 9px; min-width: 0; font-size: 13px; }
+.atividade-giro { flex: none; width: 12px; height: 12px; border: 2px solid var(--border-2); border-top-color: var(--accent-2); border-radius: 50%; animation: atividade-giro .9s linear infinite; }
+@keyframes atividade-giro { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .atividade-giro { animation-duration: 4s; } }
+.atividade-texto { flex: none; color: var(--text); font-weight: 600; }
+.atividade-alvo { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 12px "Cascadia Mono", Consolas, ui-monospace, monospace; }
+.atividade-meta { flex: none; margin-left: auto; color: var(--muted-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.typing-indicator { margin: 4px 0 0 21px; color: var(--muted-2); font-size: 12px; line-height: 1.5; }
+.typing-indicator.cedo, .typing-indicator > span, .typing-etapa { display: none; }
+.typing-nota { display: flex; flex-wrap: wrap; gap: 2px 12px; min-width: 0; overflow-wrap: anywhere; }
+.typing-relogio, .typing-progresso { font-variant-numeric: tabular-nums; }
 .typing-slow .typing-detalhe { color: var(--warn-text); }
 .typing-bar { display: block; width: 100%; height: 5px; margin-top: 3px; border: 0; border-radius: 4px; overflow: hidden; accent-color: var(--accent); }
 .typing-bar::-webkit-progress-bar { background: var(--border); }
@@ -702,7 +749,7 @@ button.usage-meter { cursor: pointer; }
 
 /* Ícones de traço (src/icons.ts): herdam a cor do texto, e o data-tom pinta pela categoria
    da ação, que é o que se bate o olho numa sequência longa de chamadas. */
-.tool-head .tool-icon { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 6px; background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--muted); }
+.tool-icon { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 6px; background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--muted); }
 .tool-icon[data-tom="leitura"] { color: var(--tom-leitura); background: color-mix(in srgb, var(--tom-leitura) 10%, transparent); }
 .tool-icon[data-tom="escrita"] { color: var(--tom-escrita); background: color-mix(in srgb, var(--tom-escrita) 10%, transparent); }
 .tool-icon[data-tom="perigo"] { color: var(--tom-perigo); background: color-mix(in srgb, var(--tom-perigo) 10%, transparent); }

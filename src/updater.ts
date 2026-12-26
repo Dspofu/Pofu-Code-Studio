@@ -64,7 +64,7 @@ export async function baixaInstalador(asset: AssetRelease, destinoDir: string, s
   try {
     for await (const pedaco of resp.body as any as AsyncIterable<Uint8Array>) {
       hash.update(pedaco); recebidos += pedaco.length;
-      if (!arquivo.write(pedaco)) await new Promise(ok => arquivo.once('drain', ok));
+      if (!arquivo.write(pedaco)) await new Promise<void>(ok => arquivo.once('drain', () => ok()));
       if (Date.now() - avisado > 200) { avisado = Date.now(); progresso({ fase: 'baixando', recebidos, total }); }
     }
     await new Promise<void>((ok, falha) => arquivo.end((e?: Error) => e ? falha(e) : ok()));

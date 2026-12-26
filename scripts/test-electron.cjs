@@ -366,6 +366,33 @@ async function main() {
     assert.match(texto, /reaplicar uma edição/); assert.doesNotMatch(texto, /NAO_DEVIA_CHEGAR/); unlinkSync(join(workspace, 'vaivem.js'));
     agenteRoteiro = null;
   });
+  await check('lotes de edição em texto JSON no mesmo arquivo não são vaivém, e o andamento resume a execução', async () => {
+    writeFileSync(join(workspace, 'lotes.py'), Array.from({ length: 6 }, (_, i) => `linha${i} = ${i}`).join('\n') + '\n');
+    agenteRoteiro = [{ tool: 'read_file', id: 'lt-r1', args: { filename: 'lotes.py' } }, { tool: 'search_files', id: 'lt-r2', args: { query: 'linha3' } }];
+    for (let i = 0; i < 6; i++) agenteRoteiro.push({ tool: 'edit_file', id: 'lt-' + i, args: { filename: 'lotes.py', edits: `[{"new_text": "linha${i} = ${i}0",old_text":"linha${i} = ${i}"}]` } });
+    agenteRoteiro.push({ tool: 'execute_command', id: 'lt-cmd', args: { command: 'node', args: ['-e', 'console.log("passo um");console.error("Error: motivo final");process.exit(3)'] } });
+    agenteRoteiro.push({ tool: 'read_file', id: 'lt-r3', args: { filename: 'nao-existe.py' }, silencioMs: 2600 }, { content: 'FIM_LOTES' });
+    const modo = await js(`import('./out/renderer.js').then(m => { const s = document.querySelector('.exec-opt[data-mode="auto"]'); s.click(); return true; })`); assert.equal(modo, true);
+    await typeSlash('Teste sintético de lotes.'); await pressSlash('Enter');
+    await js(`new Promise((resolve,reject)=>{let n=0;const poll=()=>/Escrevendo a chamada/.test(document.querySelector('.atividade-texto').textContent)&&/tokens/.test(document.querySelector('.atividade-meta').textContent)&&!document.getElementById('atividade').hidden?resolve(true):++n>400?reject(new Error('activity line did not show the step')):setTimeout(poll,20);poll();})`);
+    assert.match(await js(`document.querySelector('.atividade-meta').textContent`), /^\d+:\d\d · ↓ \d+ tokens$/);
+    if (captures) { win.setContentSize(1280, 860); win.showInactive(); await js(`document.getElementById('toast-area').replaceChildren()`); await new Promise(r => setTimeout(r, 400)); writeFileSync(join(captures, 'andamento-vivo.png'), (await win.webContents.capturePage()).toPNG()); }
+    await js(`new Promise((resolve,reject)=>{let n=0;const poll=()=>!document.body.classList.contains('agent-running')&&document.getElementById('chat-box').textContent.includes('FIM_LOTES')?resolve(true):++n>400?reject(new Error('run did not finish')):setTimeout(poll,40);poll();})`);
+    assert.equal(readFileSync(join(workspace, 'lotes.py'), 'utf8'), Array.from({ length: 6 }, (_, i) => `linha${i} = ${i}0`).join('\n') + '\n');
+    assert.equal(await js(`document.getElementById('atividade').hidden`), true);
+    assert.match(await js(`[...document.querySelectorAll('.fim-execucao')].at(-1).textContent`), /^Trabalhou por \d+:\d\d · 10 ações · 1 arquivo alterado \(\+6 −6\)$/);
+    assert.equal(await js(`[...document.querySelectorAll('.tool-grupo > .tool-head .tool-title')].at(-1).textContent`), 'Leu 1 arquivo, fez 1 busca');
+    const cartao = id => `document.querySelector('.tool-card[data-tool-call-id="${id}"]')`;
+    assert.equal(await js(`${cartao('lt-cmd')}.dataset.estado + '|' + ${cartao('lt-cmd')}.querySelector('.tool-resumo').textContent`), 'erro|código 3 · Error: motivo final');
+    assert.equal(await js(`getComputedStyle(${cartao('lt-cmd')}.querySelector('.tool-result')).display`), 'none');
+    await js(`${cartao('lt-cmd')}.querySelector('.tool-head').click(); ${cartao('lt-5')}.querySelector('.tool-head').click(); new Promise(r => setTimeout(r, 200))`);
+    assert.equal(await js(`getComputedStyle(${cartao('lt-cmd')}.querySelector('.tool-result')).display`), 'block');
+    assert.equal(await js(`${cartao('lt-5')}.querySelector('.diff-body').hidden`), false, 'abrir a edição já mostra o diff');
+    assert.match(await js(`import('./out/renderer.js').then(m => m.studioRemoteSnapshot().messages.filter(x => x.role === 'tool').map(x => x.text).join('\\n'))`), /Ler arquivo\nlotes\.py/);
+    if (captures) { for (const tema of ['dark', 'light']) { await js(`document.documentElement.dataset.theme='${tema}';document.getElementById('chat-box').scrollTop=1e9`); await new Promise(r => setTimeout(r, 300)); writeFileSync(join(captures, 'andamento-' + tema + '.png'), (await win.webContents.capturePage()).toPNG()); } await js(`document.documentElement.dataset.theme='dark'`); win.hide(); }
+    unlinkSync(join(workspace, 'lotes.py'));
+    agenteRoteiro = null;
+  });
   await check('silêncio antes da chamada mostra card de espera, que vira o card da ferramenta', async () => {
     agenteRoteiro = [{ tool: 'search_files', id: 'silencio-1', args: { query: 'TERMO_SILENCIO_POFU' }, silencioMs: 3500 }, { content: 'FIM_SILENCIO' }];
     await typeSlash('Teste do silêncio antes da chamada.'); await pressSlash('Enter');

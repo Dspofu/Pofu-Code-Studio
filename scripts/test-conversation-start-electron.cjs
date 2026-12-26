@@ -141,7 +141,7 @@ async function main() {
     await capture('aguardando-modelo');
     await capture('aguardando-modelo-compacto', true);
     assert.equal(await js('document.documentElement.scrollWidth<=innerWidth'), true);
-    assert.equal(await js("(() => { const indicator=document.getElementById('typing-indicator').getBoundingClientRect();const chat=document.getElementById('chat-box').getBoundingClientRect();return indicator.top>=chat.top && indicator.bottom<=chat.bottom; })()"), true);
+    assert.equal(await js("(() => { const indicator=document.getElementById('typing-indicator').getBoundingClientRect();const composer=document.querySelector('.composer').getBoundingClientRect();return indicator.height>0 && indicator.top>=0 && indicator.bottom<=composer.top; })()"), true);
     const pending = pendingResponses.pop(); respond(pending.res, pending.content);
     await until("document.getElementById('chat-box').textContent.includes('RESPOSTA ESPERA')"); await idle();
     const stats = await js("import('./out/renderer.js').then(m=>m.activeChat().messages.findLast(x=>x.role==='assistant').stats)");

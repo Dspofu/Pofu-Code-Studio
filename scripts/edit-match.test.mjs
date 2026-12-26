@@ -109,3 +109,17 @@ test('conta as vezes que a mesma edição já foi aplicada com sucesso no histó
   assert.equal(vezesJaAplicada(msgs, args), 2);
   assert.equal(vezesJaAplicada(msgs, { filename: 'outro.html', old_text: 'x', new_text: 'y' }), 0);
 });
+
+test('lotes em texto JSON contam cada um pela sua troca, não todos como a mesma edição', () => {
+  // Formato real do Qwen: edits como texto e sem a aspa de abertura do old_text.
+  const lote = (velho, novo) => ({ filename: 'parser.py', edits: `[{"new_text": ${JSON.stringify(novo)},old_text":${JSON.stringify(velho)}}]` });
+  const chamada = (id, a) => ({ role: 'assistant', content: null, tool_calls: [{ id, function: { name: 'edit_file', arguments: JSON.stringify(a) } }] });
+  const ok = id => ({ role: 'tool', tool_call_id: id, content: '{"success":true}' });
+  const msgs = [];
+  for (let i = 0; i < 4; i++) msgs.push(chamada('c' + i, lote('a' + i, 'b' + i)), ok('c' + i));
+  assert.equal(vezesJaAplicada(msgs, lote('Method, New', 'Method, MethodCall, New')), 0);
+  assert.equal(vezesJaAplicada(msgs, lote('a1', 'b1')), 1);
+  // O runTool já trocou o texto pela lista quando a contagem roda depois de aplicar.
+  assert.equal(vezesJaAplicada(msgs, { filename: 'parser.py', edits: [{ old_text: 'a1', new_text: 'b1' }] }), 1);
+  assert.equal(vezesJaAplicada(msgs, { filename: 'parser.py', edits: '[{quebrado' }), 0);
+});

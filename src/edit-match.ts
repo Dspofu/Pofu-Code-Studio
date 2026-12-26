@@ -7,6 +7,8 @@
 // O que custa caro sem isto é o ciclo "trecho não encontrado → reler o arquivo inteiro →
 // tentar de novo": uma leitura completa em tokens de entrada por um espaço de diferença.
 
+import { jsonDoModelo } from './json-modelo.js';
+
 type Span = { start: number; end: number };
 export type EditOutcome =
   | { ok: true; content: string; count: number; firstIndex: number; strategy: string; soEspaco?: boolean }
@@ -154,8 +156,21 @@ export function applyEdits(original: string, edits: EditRequest[]) {
 
 type MsgHistorico = { role: string; content?: unknown; tool_calls?: { id?: string; function?: { name?: string; arguments?: string } }[] | null; tool_call_id?: string };
 
+// As trocas de uma chamada, venham em `edits` (lista ou texto JSON) ou soltas; null quando o
+// texto não abre. No histórico os argumentos ficam como o modelo mandou: ler só a lista fazia
+// todo lote em texto do mesmo arquivo parecer a MESMA edição, e a 4ª edição legítima dele era
+// recusada como vaivém — a execução parava no meio de uma tarefa que ia bem.
+export function edicoesDaChamada(a: any): EditRequest[] | null {
+  const edits = typeof a?.edits === 'string' && a.edits.trim()
+    ? jsonDoModelo(a.edits.trim(), ['old_text', 'new_text', 'replace_all']) : a?.edits;
+  if (Array.isArray(edits) && edits.length) return edits;
+  return typeof a?.edits === 'string' && a.edits.trim() && !a.old_text ? null : [a || {}];
+}
+
 const assinaturaDaEdicao = (a: any) => {
-  const lista = Array.isArray(a?.edits) && a.edits.length ? a.edits : [a || {}];
+  const lista = edicoesDaChamada(a);
+  // Lote ilegível conta pelo texto cru: sem trecho nenhum, todos pareceriam o mesmo.
+  if (!lista) return JSON.stringify([a.filename, a.edits]);
   return JSON.stringify([String(a?.filename || '').replace(/\\/g, '/').toLowerCase(),
     lista.map(e => [e?.old_text ?? '', e?.new_text ?? '', !!e?.replace_all])]);
 };

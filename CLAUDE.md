@@ -30,6 +30,8 @@ são da INTERFACE e continuam em pt-BR.
 | [src/constants.ts](src/constants.ts) | `system_prompt`, `DEFAULT_SETTINGS` e os limites, todos comentados com o *porquê*: janela de leitura derivada do contexto, orçamento de histórico, prints por requisição, retries e trava de loop. |
 | [src/tool-output.ts](src/tool-output.ts) | O que busca, listagem e terminal devolvem ao MODELO: texto compacto, não JSON. Também `globToRegex` e `suggestPaths`. |
 | [src/edit-match.ts](src/edit-match.ts) | Casamento do `edit_file` (exato → CRLF → tolerante a espaço), reindentação e o lote `edits`. |
+| [src/json-modelo.ts](src/json-modelo.ts) | Lista ou objeto que o modelo manda como texto JSON, às vezes com aspa faltando. |
+| [src/atividade.ts](src/atividade.ts) | Textos do andamento: verbo da linha de atividade, resumo de uma linha de cada chamada e do grupo de consultas. Puro, testável em Node. |
 | [src/outline.ts](src/outline.ts) | `list_definitions`: definições por linguagem (regex, sem tree-sitter) com a linha de cada uma. |
 | [src/passos-captura.ts](src/passos-captura.ts) | `steps` do `capture_page`: valida o roteiro de interação e converte nomes de tecla do DOM para o `sendInputEvent`. Puro, testável em Node. |
 | [src/loop-guard.ts](src/loop-guard.ts) | Trava de looping: bloqueia a chamada que já voltou com o mesmo resultado duas vezes seguidas. |
@@ -199,6 +201,11 @@ que a ausência dele.
   partir de `EDICAO_REPETIDA_MAX` (3) ela é RECUSADA sem gravar, como bloqueio de looping. Só
   o aviso não bastou: continuando aquela conversa, o modelo alternou duas versões da mesma
   linha (A, B, print, print, A, B…) ~45 vezes, ignorando o `repeated_edit` em todas.
+- **A contagem lê o `edits` como o modelo mandou**: no histórico os argumentos ficam crus, e o Qwen
+  manda o lote como texto JSON. `vezesJaAplicada` só entendia lista, então todo lote em texto do
+  mesmo arquivo tinha a MESMA assinatura vazia: a partir da 4ª edição legítima o app recusava como
+  vaivém e, em três recusas, parava a execução (visto num chat real, com três edições inéditas do
+  `parser.py`). Quem precisar das trocas de uma chamada usa `edicoesDaChamada`, nunca `args.edits`.
 - **Lote do `edit_file` (`edits`) é tudo ou nada**: as trocas rodam em ordem, cada uma sobre o
   resultado da anterior, e qualquer falha devolve `edits[i]: …` sem gravar nada — por isso o
   erro manda reenviar o lote inteiro. O diagnóstico de "não encontrado" é feito contra o
@@ -710,6 +717,11 @@ que a ausência dele.
   (`criaLeitorStringJson`, que guarda escape partido entre deltas). O trabalho roda uma vez
   por quadro e só sobre o pedaço novo, pelo mesmo motivo de custo O(n²) do
   `criaEscritorStream` — não passe a varrer o acumulado inteiro a cada delta.
+- **Andamento da execução**: a linha `#atividade` fica FORA do `#chat-box` (o indicador de espera
+  também), e quem muda de etapa chama `mostraAtividade`. Dentro do chat, cada etapa entrava e saía
+  do fim da conversa e a tela pulava. A espera nasce com a classe `cedo` (oculta por 2 s) pelo mesmo
+  motivo. O card recolhido esconde argumentos e resultado por CSS: `innerText` dele vem incompleto,
+  por isso o `remoteChatMessages` usa `textContent` e abre os `.tool-grupo`.
 - **Configurações no boot**: o `init` chama `applySettingsToForm()` ANTES do `fetchModels()`.
   O `fetchModels` lê o endpoint do campo `#api-url`, e esse campo nasce com o valor fixo do
   index.html; enquanto o formulário só era preenchido ao ABRIR as configurações, a consulta da

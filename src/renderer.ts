@@ -15,7 +15,9 @@ import { LoopGuard, chaveDaChamada, temEfeito } from './loop-guard.js';
 import { formataEstrutura, suportaEstrutura } from './outline.js';
 import { RetryPolicy, retryAfterMs } from './retry-policy.js';
 import { reparaChamadasSemResposta } from './reparo-historico.js';
-import { vezesJaAplicada } from './edit-match.js';
+import { edicoesDaChamada, vezesJaAplicada } from './edit-match.js';
+import { jsonDoModelo } from './json-modelo.js';
+import { ehConsulta, fazendo, fmtTokens, resumoCurto, resumoDoGrupo } from './atividade.js';
 import { imagensDaMensagem, janelaDeVisao, tetoDeImagens } from './janela-visao.js';
 import { bloqueiosRepetidos, planoDePoda } from './poda.js';
 import { iconeSvg, poeIcone } from './icons.js';
@@ -166,6 +168,7 @@ function drenaFila(chat, duranteExecucao = false) {
 function stopAgent() {
   stopRequested = true;
   sinalDeParada.dispara();
+  mostraAtividade('Parando');
   if (pendingConfirm) resolveConfirm('reject'); // fecha o modal de confirmação, se aberto
   if (pendingQuestion) resolveQuestion(true);   // e o card de pergunta, que também segura o turno
   if (abortController) { try { abortController.abort(); } catch (e) { } }
@@ -200,6 +203,7 @@ function precisaConfirmar(name, args) {
 async function maybeConfirmTool(name, args) {
   if (stopRequested) return 'reject'; // usuário já pediu para parar
   if (!precisaConfirmar(name, args) || state.settings.execMode !== 'manual') return 'approve';
+  mostraAtividade('Aguardando sua aprovação', TOOL_META[name]?.label || name);
   const decision = await askExecConfirm(name, args);
   if (decision === 'always') {
     state.settings.execMode = 'auto';
@@ -2129,14 +2133,15 @@ function summarizeToolCall(name, args) {
     case 'edit_file': {
       // Mostra o trecho trocado, não o arquivo inteiro — é o que o usuário precisa
       // conferir para saber se a edição foi a esperada.
+      const trocas = edicoesDaChamada(args) || [];
       const corte = (s) => {
         const t = String(s ?? '');
         const linhas = t.split('\n');
         return linhas.length > 6 ? linhas.slice(0, 6).join('\n') + '\n…' : t;
       };
       const alvo = (args.filename || '') + (args.replace_all ? '  (todas as ocorrências)' : '');
-      if (!args.old_text) return alvo;
-      return `${alvo}\n\n− ${corte(args.old_text).replace(/\n/g, '\n− ')}\n+ ${corte(args.new_text).replace(/\n/g, '\n+ ')}`;
+      return [alvo, ...trocas.filter(t => t?.old_text).map(t =>
+        `− ${corte(t.old_text).replace(/\n/g, '\n− ')}\n+ ${corte(t.new_text).replace(/\n/g, '\n+ ')}`)].join('\n\n');
     }
     case 'ask_user': {
       const opcoes = normalizaOpcoes(args.options);
@@ -2306,7 +2311,10 @@ function summarizeToolResult(name, resultStr) {
   }
   let data;
   try { data = JSON.parse(resultStr); } catch { return resultStr; }
-  if (data && data.error) return erroParaTela(data.error);
+  // Comando que saiu com código diferente de zero rodou: o motivo está na saída, e a tradução do
+  // erro ("terminou com código 1") a escondia do usuário.
+  const saiuComErro = name === 'execute_command' && data?.exitCode && (data.stdout || data.stderr);
+  if (data && data.error && !saiuComErro) return erroParaTela(data.error);
   if (data?.result_id && typeof data.content === 'string') return `✓ ${data.content.length.toLocaleString('pt-BR')} de ${data.total_chars.toLocaleString('pt-BR')} caracteres · resultado preservado na sessão`;
 
   switch (name) {
@@ -2446,6 +2454,64 @@ function summarizeToolResult(name, resultStr) {
   }
 }
 
+function alternaAberto(caixa: HTMLElement, aberto = !caixa.classList.contains('aberto')) {
+  caixa.classList.toggle('aberto', aberto);
+  q('.tool-head', caixa).setAttribute('aria-expanded', String(aberto));
+}
+
+function criaCabecalho(caixa: HTMLElement): HTMLElement {
+  const head = document.createElement('div');
+  head.className = 'tool-head';
+  head.setAttribute('role', 'button');
+  head.tabIndex = 0;
+  head.setAttribute('aria-expanded', 'false');
+  head.innerHTML = '<span class="tool-icon"></span><span class="tool-title"></span><span class="tool-alvo"></span><span class="tool-mudou"></span><span class="tool-seta"></span>';
+  poeIcone(q('.tool-seta', head), 'chevron-down', 13);
+  const abre = () => {
+    alternaAberto(caixa);
+    // Abrir uma edição é querer ver o que mudou: o diff vem junto, sem um segundo clique.
+    if (caixa.classList.contains('aberto') && q('.diff-body', caixa)?.hidden && caixa.matches('.tool-card')) q('.diff-btn', caixa).click();
+  };
+  head.addEventListener('click', abre);
+  head.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); abre(); } });
+  caixa.appendChild(head);
+  return head;
+}
+
+// Junta consultas seguidas (ler, buscar, listar) num bloco recolhido. O raciocínio entre duas
+// delas vai junto: solto, ele separaria cada consulta da anterior e nada se agruparia.
+function agrupaConsulta(card: HTMLElement, name: string) {
+  if (!ehConsulta(name)) return;
+  const entre: HTMLElement[] = [];
+  let anterior = card.previousElementSibling as HTMLElement;
+  while (anterior?.matches('.reasoning')) { entre.unshift(anterior); anterior = anterior.previousElementSibling as HTMLElement; }
+  if (!anterior) return;
+  let grupo = anterior.matches('.tool-grupo') ? anterior : null;
+  if (!grupo) {
+    if (!anterior.matches('.tool-card') || !ehConsulta(anterior.dataset.ferramenta || '')) return;
+    grupo = document.createElement('div');
+    grupo.className = 'tool-grupo';
+    poeIconeDaFerramenta(q('.tool-icon', criaCabecalho(grupo)), { icon: 'text-search', label: '', tom: 'leitura' });
+    const corpo = document.createElement('div');
+    corpo.className = 'tool-grupo-corpo';
+    grupo.appendChild(corpo);
+    anterior.before(grupo);
+    corpo.appendChild(anterior);
+  }
+  q('.tool-grupo-corpo', grupo).append(...entre, card);
+  atualizaGrupo(card);
+}
+
+function atualizaGrupo(card: HTMLElement) {
+  const grupo = card.closest<HTMLElement>('.tool-grupo');
+  if (!grupo) return;
+  const cards = [...grupo.querySelectorAll<HTMLElement>('.tool-card')];
+  const erros = cards.filter(c => c.dataset.estado === 'erro').length;
+  q('.tool-title', grupo).textContent = resumoDoGrupo(cards.map(c => ({ nome: c.dataset.ferramenta, alvo: q('.tool-alvo', c).textContent })));
+  q('.tool-alvo', grupo).textContent = q('.tool-alvo', cards.at(-1)).textContent;
+  q('.tool-mudou', grupo).textContent = erros ? `${erros} com erro` : '';
+}
+
 // Cria o card da chamada (cabeçalho + argumento). Retorna o elemento para preencher o
 // resultado depois. `cardVivo` é o card que já estava na tela mostrando o progresso do
 // stream (ver criaCardFerramentaViva): reaproveitá-lo evita o card piscar — sumir e
@@ -2456,13 +2522,8 @@ function appendToolCall(name, args, cardVivo: HTMLElement = null) {
   const card = cardVivo || document.createElement('div');
   card.className = 'tool-card'; // tira o 'viva': os argumentos pararam de chegar
 
-  let head = q<HTMLElement>('.tool-head', card);
-  if (!head) {
-    head = document.createElement('div');
-    head.className = 'tool-head';
-    head.innerHTML = `<span class="tool-icon"></span><span class="tool-title"></span>`;
-    card.appendChild(head);
-  }
+  card.dataset.ferramenta = name;
+  const head = q<HTMLElement>('.tool-head', card) || criaCabecalho(card);
   poeIconeDaFerramenta(q('.tool-icon', head), meta);
   q('.tool-title', head).innerText = meta.label;
 
@@ -2474,6 +2535,7 @@ function appendToolCall(name, args, cardVivo: HTMLElement = null) {
   if (previa) previa.remove();
 
   const argText = summarizeToolCall(name, args);
+  q('.tool-alvo', head).textContent = argText.split('\n')[0];
   let arg = q<HTMLElement>('.tool-arg', card);
   if (argText) {
     if (!arg) {
@@ -2487,6 +2549,7 @@ function appendToolCall(name, args, cardVivo: HTMLElement = null) {
   }
 
   if (!cardVivo) chatBox.appendChild(card);
+  agrupaConsulta(card, name);
   scrollChat();
   return card;
 }
@@ -2566,12 +2629,9 @@ function criaCardFerramentaViva() {
   const card = document.createElement('div');
   card.className = 'tool-card viva';
 
-  const head = document.createElement('div');
-  head.className = 'tool-head';
-  head.innerHTML = `<span class="tool-icon"></span><span class="tool-title"></span>`;
+  const head = criaCabecalho(card);
   poeIcone(q('.tool-icon', head), 'wrench');
   q('.tool-title', head).innerText = 'Preparando chamada…';
-  card.appendChild(head);
 
   const prog = document.createElement('div');
   prog.className = 'tool-progresso';
@@ -2660,6 +2720,10 @@ function criaCardFerramentaViva() {
       const meta = TOOL_META[nome];
       if (!meta) return '';
       return alvo ? `${meta.label.toLowerCase()}: ${alvo}` : meta.label.toLowerCase();
+    },
+    // Só escrita e edição já estão acontecendo enquanto são ditadas; um comando ainda não roda.
+    atividade(): [string, string] {
+      return [CAMPO_LONGO[nome] && nome !== 'execute_command' ? fazendo(nome) : 'Preparando a chamada', alvo.split('\n')[0]];
     },
     // Servidor que entrega a chamada inteira só no fim não dá argumento para desenhar: medido
     // no ai.pofuserver.com, 8 s de silêncio depois do raciocínio e 2,9 mil caracteres de
@@ -2917,6 +2981,16 @@ function fillToolResult(card, name, resultStr, extras: ToolExtras = {}) {
   const text = summarizeToolResult(name, resultStr);
   res.innerText = truncate(text, 1200);
   res.classList.toggle('is-error', /^⚠/.test(text));
+  const curto = resumoCurto(name, text);
+  let resumo = q<HTMLElement>('.tool-resumo', card);
+  if (!resumo) {
+    resumo = document.createElement('div');
+    resumo.className = 'tool-resumo';
+    q('.tool-head', card).after(resumo);
+  }
+  resumo.textContent = curto.texto;
+  card.dataset.estado = curto.tom;
+  atualizaGrupo(card);
   if (extras.image && extras.image.path) attachToolShot(card, extras.image);
   if (extras.alteracao) attachDiff(card, extras.alteracao, extras.diff);
   scrollChat();
@@ -2930,6 +3004,8 @@ function fillToolResult(card, name, resultStr, extras: ToolExtras = {}) {
 function attachDiff(card, alteracao, diffPronto) {
   card.dataset.snapshotId = alteracao.snapshotId;
   card.dataset.changedFile = alteracao.arquivo;
+  q('.tool-mudou', card).innerHTML = alteracao.apagado ? `<span class="diff-del-count">−${Number(alteracao.removidas) || 0}</span>`
+    : `<span class="diff-add-count">+${Number(alteracao.adicionadas) || 0}</span><span class="diff-del-count">−${Number(alteracao.removidas) || 0}</span>`;
   if (card.querySelector('.diff-box')) return;
 
   const box = document.createElement('div');
@@ -3178,6 +3254,7 @@ function appendErrorCard({ titulo, detalhe, passos, icone = 'alert' }: { titulo:
 // `proxima` é o número da tentativa que vem depois da espera (a primeira falhou: 2).
 async function waitForReconnect(diag, proxima: number, esperaMs: number, teto = MAX_REQUEST_RETRIES) {
   hideTyping();
+  mostraAtividade('Reconectando', `tentativa ${proxima} de ${teto}`);
   const card = appendErrorCard({ titulo: diag.titulo, detalhe: diag.detalhe, passos: [], icone: 'rotate-cw' });
   card.classList.add('retry-card'); card.setAttribute('role', 'status');
   const countdown = document.createElement('p'); countdown.className = 'retry-countdown';
@@ -3227,6 +3304,50 @@ function esperaParaRepetir(err, politica: RetryPolicy, apiUrl: string, model: st
   });
 }
 
+// --------------------------------------------------------------------------
+//  Linha de atividade: o que o agente faz agora, há quanto tempo e quanto já gerou
+// --------------------------------------------------------------------------
+// Fica fora do chat, acima do compositor: dentro dele, cada etapa entrava e saía do fim da
+// conversa, e quem rolasse para cima perdia de vista se o agente ainda trabalhava.
+let execucaoAtual: { inicio: number; tokens: number; chars: number; acoes: number; arquivos: Set<string>; mais: number; menos: number; timer: number } | null = null;
+
+function iniciaAtividade() {
+  execucaoAtual = { inicio: Date.now(), tokens: 0, chars: 0, acoes: 0, arquivos: new Set(), mais: 0, menos: 0,
+    timer: window.setInterval(atualizaMedidasDaAtividade, 1000) };
+  el('atividade').hidden = false;
+  atualizaMedidasDaAtividade();
+}
+
+function mostraAtividade(texto: string, alvo = '') {
+  if (!execucaoAtual) return;
+  const t = q('.atividade-texto', el('atividade')), a = q('.atividade-alvo', el('atividade'));
+  if (t.textContent !== texto) t.textContent = texto;
+  if (a.textContent !== alvo) a.textContent = alvo;
+}
+
+function atualizaMedidasDaAtividade() {
+  if (!execucaoAtual) return;
+  // O servidor só conta os tokens no fim de cada resposta; até lá, a estimativa pelos caracteres.
+  const tokens = execucaoAtual.tokens + execucaoAtual.chars / charsPorToken();
+  q('.atividade-meta', el('atividade')).textContent = fmtDuracao(Date.now() - execucaoAtual.inicio) + (tokens >= 1 ? ` · ↓ ${fmtTokens(tokens)} tokens` : '');
+}
+
+function encerraAtividade(completa: boolean) {
+  if (!execucaoAtual) return;
+  const { inicio, timer, acoes, arquivos, mais, menos } = execucaoAtual;
+  clearInterval(timer);
+  execucaoAtual = null;
+  el('atividade').hidden = true;
+  if (!acoes) return;
+  const linha = document.createElement('div');
+  linha.className = 'fim-execucao';
+  linha.textContent = [`${completa ? 'Trabalhou por' : 'Parou depois de'} ${fmtDuracao(Date.now() - inicio)}`,
+    `${acoes} ${acoes === 1 ? 'ação' : 'ações'}`,
+    arquivos.size ? `${arquivos.size} ${arquivos.size === 1 ? 'arquivo alterado' : 'arquivos alterados'} (+${mais} −${menos})` : ''].filter(Boolean).join(' · ');
+  el('chat-box').appendChild(linha);
+  scrollChat();
+}
+
 // O servidor pode demorar antes do primeiro token, mesmo com pouco histórico.
 // A espera precisa ser visível também durante a preparação, antes do POST à API.
 let cronometroEspera = 0;
@@ -3243,9 +3364,10 @@ function prazoDoAvisoDeEspera(chat?: Chat) {
 
 function showTyping(contextoTokens = 0, etapa: 'modelo' | 'consulta' | 'preparando' = 'modelo', espera = { prazo: RESPONSE_WAIT_NOTICE_MS, tipico: 0 }) {
   hideTyping();
-  const chatBox = el('chat-box');
   const div = document.createElement('div');
-  div.className = 'typing-indicator com-nota';
+  // Na maioria dos turnos o primeiro token chega antes disso: o detalhe só abre se demorar,
+  // senão a tela pularia a cada etapa. Contexto frio demora sempre e abre na hora.
+  div.className = 'typing-indicator com-nota' + (contextoTokens > 0 ? '' : ' cedo');
   div.id = 'typing-indicator';
   div.setAttribute('role', 'status');
   div.setAttribute('aria-live', 'polite');
@@ -3264,10 +3386,12 @@ function showTyping(contextoTokens = 0, etapa: 'modelo' | 'consulta' | 'preparan
     detalhe.textContent = `Os últimos pedidos deste chat levaram até ${Math.round(espera.tipico / 1000)}s para começar.`;
   }
   nota.append(titulo, detalhe, relogio); div.appendChild(nota);
+  mostraAtividade(titulo.textContent);
   const inicio = Date.now();
   const tick = () => {
     const elapsed = Date.now() - inicio;
     const seconds = Math.floor(elapsed / 1000);
+    if (elapsed >= 2000 && div.classList.contains('cedo')) { div.classList.remove('cedo'); scrollChat(); }
     relogio.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} de espera`;
     const ultimaAtualizacao = Number(div.dataset.progressAt) || inicio;
     if (div.dataset.progressAt) relogio.textContent += ` · atualização há ${Math.floor((Date.now() - ultimaAtualizacao) / 1000)}s`;
@@ -3279,7 +3403,7 @@ function showTyping(contextoTokens = 0, etapa: 'modelo' | 'consulta' | 'preparan
   };
   atualizaRelogioEspera = tick;
   tick(); cronometroEspera = window.setInterval(tick, 1000);
-  chatBox.appendChild(div);
+  el('atividade-espera').appendChild(div);
   scrollChat();
 }
 
@@ -3302,6 +3426,7 @@ function mostraProgressoDoPrompt(p) {
   q('.typing-etapa', indicador).textContent = feito === total ? 'Contexto processado' : 'Lendo o contexto';
   q('.typing-detalhe', indicador).textContent = feito === total ? 'Esperando os primeiros tokens da resposta.' : 'Progresso informado pela API.';
   setAppTitle(feito === total ? 'aguardando resposta…' : 'lendo o contexto…');
+  mostraAtividade(feito === total ? 'Aguardando a resposta' : 'Lendo o contexto', feito === total ? '' : `${percentual}%`);
   let linha = q<HTMLElement>('.typing-progresso', indicador);
   // div, e não span: `.typing-indicator > span` transforma todo span filho em pontinho piscando.
   if (!linha) { linha = document.createElement('div'); linha.className = 'typing-progresso'; (q<HTMLElement>('.typing-nota', indicador) || indicador).appendChild(linha); }
@@ -4251,18 +4376,6 @@ function ajustaTipos(name: string, args: any) {
   return args;
 }
 
-// O `edits` do edit_file chegou como texto 47 vezes num chat real, e em 45 delas com a aspa de
-// abertura da segunda chave faltando (`"new_text": "…",old_text":"…"`): o JSON não abria, o lote
-// virava "Empty old_text" e o agente acabou editando pelo PowerShell. Só se repõe a aspa das
-// chaves que o schema declara, e só depois de o JSON ter falhado como veio.
-function jsonDoModelo(texto: string, chaves: string[]) {
-  try { return JSON.parse(texto); } catch { /* tenta reparar */ }
-  if (!chaves.length) return undefined;
-  const nomes = chaves.map(c => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-  try { return JSON.parse(texto.replace(new RegExp(`([,{]\\s*)(${nomes})"\\s*:`, 'g'), '$1"$2":')); }
-  catch { return undefined; }
-}
-
 // Caminho absoluto da pasta livre do agente, já criada; vazio quando desligada nos Ajustes.
 let pastaLivre = '';
 const noAlcance = (workspace: string, filename = '') => caminhoPermitido(workspace, filename, pastaLivre);
@@ -4677,6 +4790,7 @@ async function runAgent() {
   updateInputState();
   const preparation = new AbortController();
   abortController = preparation;
+  iniciaAtividade();
   showTyping(0, 'consulta');
   setAppTitle('preparando conversa…');
   try {
@@ -4708,6 +4822,7 @@ async function runAgent() {
       if (running > 0) notifica(`${running} processo(s) em segundo plano. Consulte o painel no topo.`);
     } finally {
       isRunning = false;
+      encerraAtividade(!precisaContinuar(chat));
       updateInputState();
       atualizarBotaoCompactar();
       setAppTitle('');
@@ -5201,17 +5316,17 @@ function criaEscritorStream(el) {
 function createLiveReasoning() {
   const chatBox = el('chat-box');
   const details = document.createElement('details');
-  details.className = 'reasoning';
+  details.className = 'reasoning viva';
   details.open = true;
   const summary = document.createElement('summary');
-  summary.innerText = 'Raciocínio do modelo (pensando…)';
+  summary.innerText = 'Pensando…';
   const body = document.createElement('div');
   body.className = 'reasoning-body';
   details.appendChild(summary);
   details.appendChild(body);
   chatBox.appendChild(details);
   scrollChat();
-  return { details, summary, body };
+  return { details, summary, body, inicio: Date.now() };
 }
 
 // Quantos tokens o prompt deve custar. Conta o CONTEÚDO, não o JSON: as aspas, os escapes
@@ -5329,9 +5444,10 @@ async function agentTurns(chat) {
       if (!liveReason || raciocinioFechado) return;
       raciocinioFechado = true;
       escritorReason.encerra();
-      const { details, summary } = liveReason;
-      summary.innerText = 'Raciocínio do modelo';
-      setTimeout(() => details.open = false, 500);
+      const { details, summary, inicio } = liveReason;
+      summary.innerText = `Pensou por ${Math.max(1, Math.round((Date.now() - inicio) / 1000))} s`;
+      details.open = false;
+      details.classList.remove('viva');
     };
     const limpaCardsVivos = () => {
       for (const c of cardsVivos) if (c) c.remove();
@@ -5350,6 +5466,7 @@ async function agentTurns(chat) {
           if (parado < 1500) return;
           fechaRaciocinio();
           cardsVivos[0] = criaCardFerramentaViva();
+          mostraAtividade('Escrevendo a chamada');
         }
         cardsVivos[0]?.aguarda(parado);
       }, 500);
@@ -5358,6 +5475,8 @@ async function agentTurns(chat) {
       ultimoDelta = Date.now();
       hideTyping();
       setAppTitle('pensando…');
+      mostraAtividade('Pensando');
+      execucaoAtual.chars += delta.length;
       if (!liveReason) {
         liveReason = createLiveReasoning();
         escritorReason = criaEscritorStream(liveReason.body);
@@ -5370,6 +5489,8 @@ async function agentTurns(chat) {
       hideTyping();
       fechaRaciocinio();
       setAppTitle('gerando resposta…');
+      mostraAtividade('Escrevendo a resposta');
+      execucaoAtual.chars += delta.length;
       if (!liveBody) {
         liveBody = createLiveAgentBody();
         escritorBody = criaEscritorStream(liveBody); // texto puro enquanto digita; markdown ao finalizar
@@ -5379,6 +5500,7 @@ async function agentTurns(chat) {
     // Argumentos de ferramenta não passam por onContent: sem este callback, a tela fica
     // completamente parada do fim do texto até o resultado da ferramenta — o que num
     // write_file grande são dezenas de segundos que parecem travamento.
+    const lidosDosArgs: number[] = [];
     const onToolCall = (i, nome, argsBrutos) => {
       ultimoDelta = Date.now();
       hideTyping();
@@ -5386,7 +5508,10 @@ async function agentTurns(chat) {
       if (!cardsVivos[i]) cardsVivos[i] = criaCardFerramentaViva();
       cardsVivos[i].atualiza(nome, argsBrutos);
       const titulo = cardsVivos[i].tituloApp();
-      if (titulo) setAppTitle(titulo);
+      if (titulo) { setAppTitle(titulo); const [texto, alvo] = cardsVivos[i].atividade(); mostraAtividade(texto, alvo); }
+      const tamanho = (argsBrutos || '').length;
+      execucaoAtual.chars += Math.max(0, tamanho - (lidosDosArgs[i] || 0));
+      lidosDosArgs[i] = tamanho;
     };
 
 
@@ -5397,6 +5522,7 @@ async function agentTurns(chat) {
     // Joga fora o que a tentativa perdida já tinha desenhado (texto, raciocínio e cards de
     // ferramenta) — sem isso o parcial da falha fica na tela junto com o da tentativa boa.
     const descartaParcial = () => {
+      execucaoAtual.chars = 0; lidosDosArgs.length = 0;
       if (liveReason) { escritorReason.descarta(); liveReason.details.remove(); liveReason = null; escritorReason = null; raciocinioFechado = false; }
       if (liveBody) { escritorBody.descarta(); liveBody.parentElement.remove(); liveBody = null; escritorBody = null; }
       limpaCardsVivos();
@@ -5530,6 +5656,8 @@ async function agentTurns(chat) {
     }
 
     trackUsage(result.usage);
+    execucaoAtual.tokens += result.usage?.completion_tokens || execucaoAtual.chars / charsPorToken();
+    execucaoAtual.chars = 0;
     if (result.usage && result.usage.prompt_tokens) calibraTokens(caracteresDasMensagens(mensagensApi) + ultimoToolsChars, result.usage.prompt_tokens);
     chatsAquecidos.add(chat.id); // o servidor acabou de ver este prefixo
     const message = result.message;
@@ -5677,6 +5805,8 @@ async function agentTurns(chat) {
             logSystem(`Ação rejeitada pelo usuário: ${(TOOL_META[name] && TOOL_META[name].label) || name}`);
           } else {
             bloqueiosSeguidos = 0;
+            execucaoAtual.acoes++;
+            mostraAtividade(fazendo(name, TOOL_META[name]?.label), q('.tool-alvo', card).textContent);
             setAppTitle(`executando: ${(TOOL_META[name] && TOOL_META[name].label) || name}`);
             // O carregador mexe no chat (quais schemas vão no payload), que o runTool não recebe.
             // Chamar uma adiada sem carregar também vale: o nome está no índice e o servidor
@@ -5697,6 +5827,9 @@ async function agentTurns(chat) {
                 image = { path: saida.image.path, width: saida.image.width, height: saida.image.height };
               }
               if (saida.alteracao) {
+                execucaoAtual.arquivos.add(saida.alteracao.arquivo);
+                execucaoAtual.mais += Number(saida.alteracao.adicionadas) || 0;
+                execucaoAtual.menos += Number(saida.alteracao.removidas) || 0;
                 alteracao = saida.alteracao;
                 diffVivo = saida.diff; // já calculado; na recarga o card busca de novo pelo snapshotId
               }
@@ -7392,12 +7525,15 @@ async function imagemParaRemoto(dataUrl: string): Promise<string> {
 function remoteChatMessages() {
   const messages: { role: string; text: string; id?: string; sourceText?: string; editable?: boolean; change?: { snapshotId: string; file: string }; images?: { name: string; thumb: string }[] }[] = [];
   let budget = 60000;
-  for (const node of [...el('chat-box').children].reverse()) {
+  const nos = [...el('chat-box').children].flatMap(n => n.matches('.tool-grupo') ? [...n.querySelectorAll('.tool-card')] : [n]);
+  for (const node of nos.reverse()) {
     const item = node as HTMLElement;
     if (!item.matches('.message,.tool-card,.tool-log,.system-log,.error-msg,.error-card')) continue;
     const role = item.classList.contains('user') ? 'user' : item.classList.contains('agent') ? 'assistant' : item.classList.contains('tool-card') ? 'tool' : 'system';
     const body = role === 'user' ? q<HTMLElement>('.user-message-text', item) : role === 'assistant' ? q<HTMLElement>('.md-body', item) : item;
-    let text = body?.innerText || '';
+    // O innerText omite o que está recolhido no card, e o site mostra o resultado inteiro.
+    let text = role === 'tool' ? ['.tool-title', '.tool-arg', '.tool-progresso .prog-txt', '.tool-result'].map(s => q(s, item)?.textContent).filter(Boolean).join('\n')
+      : body?.innerText || '';
     if (role === 'assistant') { const reason = q<HTMLElement>('.reasoning-body', item); if (reason?.textContent) text = 'Raciocínio\n' + reason.textContent + '\n\n' + text; }
     if (!text.trim() && role === 'user' && item.dataset.messageIndex !== undefined) text = (activeChat()?.messages[Number(item.dataset.messageIndex)]?.attachments || []).filter(a => a.imagemPath).map(a => 'Imagem: ' + a.name).join('\n');
     if (!text.trim()) continue;

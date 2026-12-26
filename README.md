@@ -101,8 +101,10 @@ O agente principal recebe os resultados e aplica as alterações. Os subagentes 
 
 ### Durante a conversa
 
-- Desde o envio, acompanhe a etapa e o tempo de espera. Quando a API fornece progresso, veja percentual, tokens e cache reais. Sem esse sinal, o app mostra que o estado não foi informado. Dez segundos sem atualização geram um aviso.
-- Acompanhe os cards das ferramentas, os resultados e os diffs. **Desfazer** reverte a alteração no arquivo.
+- Acima do compositor, uma linha mostra o que o agente está fazendo agora (“Editando parser.py”, “Rodando npm test”, “Pensando”), há quanto tempo trabalha e quantos tokens já gerou. Ela continua à vista quando você rola a conversa. Ao terminar, o chat registra a duração, as ações e os arquivos alterados.
+- Se a resposta demorar mais de dois segundos, a linha abre os detalhes da espera. Quando a API fornece progresso, veja percentual, tokens e cache reais. Sem esse sinal, o app mostra que o estado não foi informado. Dez segundos sem atualização geram um aviso.
+- Cada ferramenta ocupa uma linha, com o resumo do resultado embaixo; comando que falha mostra o código e a última linha da saída. Clique para abrir os argumentos, a saída completa ou o diff. No diff, **Desfazer** reverte a alteração no arquivo.
+- Leituras, buscas e listagens seguidas ficam juntas (“Leu 4 arquivos, fez 2 buscas”), e o raciocínio encolhe para “Pensou por 5 s” quando termina. Os dois abrem com um clique.
 - Digite enquanto o agente trabalha: a mensagem entra na fila e é entregue na próxima etapa, após a ferramenta em execução terminar.
 - **Parar** continua acessível quando você escreve outro pedido, sem apagar o rascunho, e libera o turno na hora mesmo com uma ferramenta que não responde. O painel de processos permite acompanhar ou encerrar tarefas em segundo plano.
 - Se a tarefa parar antes do fim — erro, **Parar**, resposta cortada pelo limite de tokens ou pela conexão —, o fim do chat mostra **Continuar de onde parou**. O agente retoma do ponto em que estava, sem você precisar escrever “continue”, e o botão continua lá ao reabrir o app.
@@ -121,6 +123,8 @@ Durante a geração, a troca de chat e projeto fica bloqueada. Ao terminar ou pa
 O botão ao lado do nome do app (ou **Ctrl+B**) oculta a barra lateral para dar mais espaço ao chat; o botão no topo, ou o mesmo atalho, a traz de volta. A escolha fica guardada. No rodapé da barra lateral ficam a versão instalada e os atalhos para o tema, o repositório no GitHub e as configurações (**Ctrl+,**).
 
 Avisos que não fazem parte da conversa — configurações salvas, pasta escolhida, conexão de servidores MCP — aparecem como notificação no canto da tela e somem sozinhos. No chat ficam só os eventos da tarefa, como geração interrompida, resposta cortada ou ação rejeitada.
+
+![Execução de demonstração: edições e comando em uma linha cada, com a linha de atividade acima do compositor](docs/img/studio-andamento.png)
 
 ![Fila e rascunho de demonstração, com Parar acessível sem apagar o texto](docs/img/studio-draft-stop.png)
 
