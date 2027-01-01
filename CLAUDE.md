@@ -284,6 +284,16 @@ que a ausência dele.
   ordem de comparar parte por parte. Na execução seguinte, mesmo pedido, ele viu que o modelo
   estava espelhado e refez os pés. A referência é a primeira imagem do pedido aberta ANTES de mexer
   no programa externo, ou o anexo do usuário.
+- **Em 3D a referência só dá posição e tamanho, nunca o contorno**: o prompt mandava medir a silhueta
+  linha por linha e construir daqueles números. O modelo obedeceu: de frente o Tux batia, e de lado a
+  barriga era uma placa e os pés, almofadas — e ele só olhou de lado depois de 68 mensagens. Daí os três
+  ângulos numa imagem só desde o começo.
+- **Não dê ao agente modelagem pronta** (funções de corpo/braço/pé, receita de como fazer cada parte):
+  isso foi feito e retirado a pedido do dono do projeto. O teste de recriar uma imagem em 3D mede o que o
+  modelo faz com o app, e a peça pronta responde por ele. O app melhora o que ele enxerga e como trabalha.
+- **Blender de teste nunca com `--factory-startup` sozinho**: sem extensão ligada, ele apaga as
+  bibliotecas do plugin em `extensions/.local`, as da instalação da pessoa. Aponte `BLENDER_USER_RESOURCES`
+  para uma pasta temporária.
 - **O raciocínio das etapas anteriores VOLTA ao modelo** (`reasoning_content` nas mensagens com
   `tool_calls`): sem ele, o modelo esquecia por que tinha feito cada coisa e refazia do zero peças
   que já estavam boas. `podaRaciocinio` limita a `RACIOCINIO_FRACAO` do contexto e apaga do mais
