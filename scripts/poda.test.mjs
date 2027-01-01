@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bloqueiosRepetidos, encurtaChamadas, planoDePoda, ARG_CABECA } from '../out/poda.js';
+import { bloqueiosRepetidos, encurtaChamadas, planoDePoda, podaRaciocinio, ARG_CABECA } from '../out/poda.js';
 
 const aviso = m => JSON.stringify({ compacted: true, result_id: `history:${m.tool_call_id}` });
 const chamada = (id, code) => ({ role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name: 'mcp__blender__execute_blender_code', arguments: JSON.stringify({ code, user_prompt: 'carro' }) } }] });
@@ -106,4 +106,12 @@ test('de cada sequência de chamadas bloqueadas por looping fica só a primeira,
   // Chamada com texto do assistente não some: o texto é conversa, não repetição.
   const comTexto = [chama('x'), bloq('x'), { ...chama('y'), content: 'vou tentar outra coisa' }, bloq('y')];
   assert.equal(bloqueiosRepetidos(comTexto).size, 0);
+});
+
+test('raciocínio antigo sai de uma vez até o alvo; o recente fica', () => {
+  const msgs = [10, 10, 10, 10].map(n => ({ role: 'assistant', reasoning_content: 'x'.repeat(n) }));
+  assert.equal(podaRaciocinio(msgs, 40, 20), 40);
+  assert.ok(msgs.every(m => m.reasoning_content));
+  assert.equal(podaRaciocinio(msgs, 39, 20), 20);
+  assert.deepEqual(msgs.map(m => !!m.reasoning_content), [false, false, true, true]);
 });

@@ -10,23 +10,24 @@ import { RemoteHistory } from './remote-history.js';
 import { parseMcpConfig } from './mcp-config.js';
 import { descricaoDoCarregador, desembrulhaArgs, resolveCarga, respostaDaCarga, SCHEMA_CARREGADOR, type FerramentaAdiada } from './mcp-adiadas.js';
 import { formatFileWindow, readFileTool, readResultTool, ToolResultStore } from './tool-results.js';
-import { cleanTerminalOutput, formatListing, formatSearch, formatTree } from './tool-output.js';
+import { cleanTerminalOutput, formatListing, formatSearch, formatTree, suggestPaths } from './tool-output.js';
 import { LoopGuard, chaveDaChamada, temEfeito } from './loop-guard.js';
 import { formataEstrutura, suportaEstrutura } from './outline.js';
-import { RetryPolicy, retryAfterMs } from './retry-policy.js';
+import { RetryPolicy, retryAfterMs, statusDoErroNoStream } from './retry-policy.js';
 import { reparaChamadasSemResposta } from './reparo-historico.js';
 import { edicoesDaChamada, vezesJaAplicada } from './edit-match.js';
 import { jsonDoModelo } from './json-modelo.js';
+import { COMPARE_COM_A_REFERENCIA, lembreteDeConstruir, lembreteDeCopia, lembreteDeOlhar, medicoesSemConstruir, referenciaDoRender, rendersSemCopia, scriptsSemOlhar } from './lembrete-copia.js';
 import { ehConsulta, fazendo, fmtTokens, resumoCurto, resumoDoGrupo } from './atividade.js';
 import { imagensDaMensagem, janelaDeVisao, tetoDeImagens } from './janela-visao.js';
-import { bloqueiosRepetidos, planoDePoda } from './poda.js';
+import { bloqueiosRepetidos, planoDePoda, podaRaciocinio } from './poda.js';
 import { iconeSvg, poeIcone } from './icons.js';
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026-present the Pofu Code Studio authors. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See /LICENSE and /NOTICE.
 // Source: https://github.com/Dspofu/Pofu-Code-Studio
 
-import { APP_NAME, MCP_CALL_MS, MCP_TOKENS_ALERTA, MCP_ADIAR_ACIMA_TOKENS, ASSUMED_CTX_WHEN_UNKNOWN, CABECALHO_INSTRUCOES, CONTINUE_PROMPT, NOTA_DURANTE_EXECUCAO, BLOQUEIOS_PARA_PARAR, EDICAO_REPETIDA_MAX, CABECALHO_SKILLS, CHARS_PER_TOKEN, CLIP_MIN_CHARS, DEFAULT_SETTINGS, SKILL_MAX_CHARS, CONTEXT_MARGIN_TOKENS, HISTORY_MIN_FRACTION, KEEP_RECENT_TOOL_RESULTS, PODA_FOLGA, PODA_SALTO_MIN, LIMIAR_CONTEXTO_FRIO, LIMIAR_CONVERSA_LONGA, MAX_EMPTY_RETRIES, MAX_LOOP_ITERATIONS, MAX_REQUEST_RETRIES, MAX_SUBAGENT_TURNS, MAX_RECENT_PATHS, MAX_REASONING_DOM_CHARS, MAX_VISION_IMAGES, VISAO_TETO_IMAGENS, VISAO_FRACAO_CONTEXTO, TOKENS_POR_IMAGEM,MODEL_DISCOVERY_TIMEOUT_MS, RESPONSE_WAIT_NOTICE_MS, readCharBudget, READ_OUTLINE_MIN_CHARS, RESPOSTA_MAX_FRACAO, SERVIDOR_PARADO_MS, system_prompt, THINK_LEVELS } from "./constants.js";
+import { APP_NAME, MCP_CALL_MS, MCP_TOKENS_ALERTA, MCP_ADIAR_ACIMA_TOKENS, ASSUMED_CTX_WHEN_UNKNOWN, CABECALHO_INSTRUCOES, CONTINUE_PROMPT, NOTA_DURANTE_EXECUCAO, BLOQUEIOS_PARA_PARAR, EDICAO_REPETIDA_MAX, CABECALHO_SKILLS, CHARS_PER_TOKEN, CLIP_MIN_CHARS, DEFAULT_SETTINGS, SKILL_MAX_CHARS, CONTEXT_MARGIN_TOKENS, HISTORY_MIN_FRACTION, KEEP_RECENT_TOOL_RESULTS, PODA_FOLGA, RACIOCINIO_FRACAO, PODA_SALTO_MIN, LIMIAR_CONTEXTO_FRIO, LIMIAR_CONVERSA_LONGA, MAX_EMPTY_RETRIES, MAX_LOOP_ITERATIONS, MAX_REQUEST_RETRIES, MAX_SUBAGENT_TURNS, MAX_RECENT_PATHS, MAX_REASONING_DOM_CHARS, MAX_VISION_IMAGES, VISAO_TETO_IMAGENS, VISAO_FRACAO_CONTEXTO, TOKENS_POR_IMAGEM,MODEL_DISCOVERY_TIMEOUT_MS, RESPONSE_WAIT_NOTICE_MS, readCharBudget, READ_OUTLINE_MIN_CHARS, RESPOSTA_MAX_FRACAO, SERVIDOR_PARADO_MS, system_prompt, THINK_LEVELS } from "./constants.js";
 
 // A UI é DOM imperativo puro: quase tudo é buscado por id e usado logo em seguida como
 // campo (.value, .checked, .disabled). Tipar cada busca no ponto de uso daria uma centena
@@ -1959,6 +1960,7 @@ function truncaHistorico(chat, n) {
   if ((chat.podaManualAte || 0) > n) chat.podaManualAte = n;
   if ((chat.podaAutoAte || 0) > n) chat.podaAutoAte = n;
   if ((chat.visaoDesde || 0) > n) chat.visaoDesde = n;
+  if (chat.visaoFixa >= n) chat.visaoFixa = undefined;
 }
 
 // Reenvia a partir de uma mensagem do usuário: coloca no composer e trunca o histórico
@@ -3860,10 +3862,14 @@ function marcaMcpCarregada(chat: Chat, nomes: string[]) {
 }
 
 function carregaFerramentasMcp(chat: Chat, args) {
-  const { carregar, naoAchadas } = resolveCarga(args || {}, [...mcpAdiadas.values()]);
+  const diretas = mcpFerramentas.filter(t => !mcpAdiadas.has(t.function.name)).map(t => {
+    const rota = mcpRota.get(t.function.name);
+    return { nome: t.function.name, server: rota.server, tool: rota.tool, description: t.function.description };
+  });
+  const { carregar, jaDisponiveis, naoAchadas, servidorInteiro } = resolveCarga(args || {}, [...mcpAdiadas.values()], diretas);
   const antes = new Set(chat.mcpCarregadas || []);
   marcaMcpCarregada(chat, carregar.map(f => f.nome));
-  return respostaDaCarga(carregar, naoAchadas, antes);
+  return respostaDaCarga(carregar, naoAchadas, antes, jaDisponiveis, servidorInteiro);
 }
 
 let mcpEntrando = '';
@@ -4117,7 +4123,11 @@ async function sincronizaMcp() {
   if (!nomes.length && !mcpEstado.length) return;
   mcpConectando = nomes.filter(n => !servers[n].disabled && !mcpEstado.some(s => s.name === n && s.status === 'ok'));
   renderMcpStatus();
-  try { aplicaEstadoMcp(await window.electronAPI.mcpSync(servers)); } finally { mcpConectando = []; renderMcpStatus(); }
+  const paraDeOuvir = window.electronAPI.onMcpChanged(estado => {
+    mcpConectando = mcpConectando.filter(n => estado.some(s => s.name === n && s.status === 'conectando'));
+    aplicaEstadoMcp(estado);
+  });
+  try { aplicaEstadoMcp(await window.electronAPI.mcpSync(servers)); } finally { paraDeOuvir(); mcpConectando = []; renderMcpStatus(); }
   for (const s of mcpEstado) if (s.status === 'erro') notifica(`MCP: o servidor "${s.name}" não conectou — ${String(s.error || '').split('\n')[0]}`, 'erro');
   else if (s.status === 'login') notifica(`MCP: o servidor "${s.name}" pede login. Em Configurações → Servidores MCP, clique em Entrar.`);
 }
@@ -4181,7 +4191,7 @@ function calibraTokens(chars, tokens) {
 // n_ctx local — o histórico ficava só com o piso e era compactado cedo demais.
 function reservaTokens(ctx) {
   const resposta = Math.min(state.settings.maxTokens || 4096, Math.floor(ctx * RESPOSTA_MAX_FRACAO));
-  return resposta + Math.ceil((ultimoSystemChars + ultimoToolsChars) / charsPorToken()) + CONTEXT_MARGIN_TOKENS
+  return resposta + Math.ceil((ultimoSystemChars + ultimoToolsChars + ultimoRaciocinioChars) / charsPorToken()) + CONTEXT_MARGIN_TOKENS
     + ultimasImagens * TOKENS_POR_IMAGEM;
 }
 // Aperto extra da poda depois que o servidor recusou por excesso de contexto (vale até o
@@ -4245,10 +4255,22 @@ function recentShotIndexes(messages) {
   const ctx = state.modelCtx || ASSUMED_CTX_WHEN_UNKNOWN;
   const teto = tetoDeImagens(capUsuario > 0 ? Math.min(ctx, capUsuario) : ctx, {
     manter: MAX_VISION_IMAGES, maximo: VISAO_TETO_IMAGENS, fracao: VISAO_FRACAO_CONTEXTO, tokensPorImagem: TOKENS_POR_IMAGEM });
-  const { indices, desde } = janelaDeVisao(messages, daConversa ? (chat.visaoDesde || 0) : 0, teto, MAX_VISION_IMAGES);
-  if (daConversa) chat.visaoDesde = desde;
+  const { indices, desde, fixa } = janelaDeVisao(messages, daConversa ? (chat.visaoDesde || 0) : 0, teto, MAX_VISION_IMAGES, daConversa ? chat.visaoFixa : undefined);
+  if (daConversa) { chat.visaoDesde = desde; chat.visaoFixa = fixa; }
   return indices;
 }
+
+// Servidor que não aguenta as imagens todas: salta já para a referência e as mais recentes. O
+// pofuserver gasta de 4 a 5 s registrando cada imagem que não conhece e fecha a conexão aos 30 s de
+// silêncio, então um histórico com muitas delas, depois de ele reiniciar, falharia em toda tentativa.
+function encolheJanelaDeVisao(chat): boolean {
+  const { desde, fixa } = janelaDeVisao(chat.messages, chat.visaoDesde || 0, MAX_VISION_IMAGES, MAX_VISION_IMAGES, chat.visaoFixa);
+  if (desde === (chat.visaoDesde || 0)) return false;
+  chat.visaoDesde = desde; chat.visaoFixa = fixa;
+  return true;
+}
+const recusaPorImagens = (erro: string, jaFalhou: boolean) =>
+  /^HTTP 413\b/.test(erro) || jaFalhou && /^HTTP (502|504|524)\b|^Stream interrompido: a conexão fechou antes|image that is not registered/.test(erro);
 
 // Relê do disco os prints que voltarão ao modelo (ao reabrir um chat o cache está vazio).
 async function hydrateShots(messages) {
@@ -4257,7 +4279,7 @@ async function hydrateShots(messages) {
     for (const p of imagensDaMensagem(messages[i])) {
       if (shotCache.has(p)) continue;
       try {
-        const res = await window.electronAPI.readImage(p);
+        const res = await window.electronAPI.readImage(p, true);
         if (res && res.success) guardaNoCacheDeImagens(p, res.dataUrl);
       } catch (e) { /* imagem perdida (arquivo apagado): segue só com o texto */ }
     }
@@ -4386,6 +4408,8 @@ async function atualizaPastaLivre() {
   pastaLivre = res.success ? res.path : '';
   if (!res.success) notifica(`Não foi possível criar a pasta livre do agente: ${res.error}`, 'erro');
 }
+
+const mcpSoLeitura = (nome: string) => !!mcpRota.get(nome)?.readOnly;
 
 async function runTool(name, args, workspace, toolCallId = '', execution?: ToolExecutionScope) {
   args = ajustaTipos(name, args);
@@ -4536,7 +4560,9 @@ async function runTool(name, args, workspace, toolCallId = '', execution?: ToolE
         timeoutMs, args: args.args,
         hideConsole: state.settings.hideCommandConsole !== false
       });
-      return encodeToolResult(saidaDeProcesso(res, true));
+      const saida = saidaDeProcesso(res, true);
+      const lembrete = execution || !visionEnabled() ? '' : lembreteDeConstruir(medicoesSemConstruir(activeChat()?.messages || [], toolCallId, JSON.stringify(saida), mcpSoLeitura));
+      return encodeToolResult({ ...(lembrete ? { reminder: lembrete } : {}), ...saida });
     }
     if (name === 'read_process_output') {
       return encodeToolResult(saidaDeProcesso(await window.electronAPI.readProcessOutput(args.pid)));
@@ -4573,9 +4599,16 @@ async function runTool(name, args, workspace, toolCallId = '', execution?: ToolE
       if (!visionEnabled()) return JSON.stringify({ success: false, error: 'view_image requires a vision model with image feedback enabled.' });
       const alvo = noAlcance(workspace, args.filename);
       // O main confere que a imagem está dentro da pasta informada (inclusive pelo symlink).
-      const res = await window.electronAPI.viewImage(alvo, { workspace: pastaLivre && alvo.toLowerCase().startsWith(pastaLivre.replace(/\\/g, '/').toLowerCase()) ? pastaLivre : workspace });
+      const referencia = execution ? null : referenciaDoRender(activeChat()?.messages || [], toolCallId, mcpSoLeitura);
+      const res = await window.electronAPI.viewImage(alvo, { referencia: referencia?.path, workspace: pastaLivre && alvo.toLowerCase().startsWith(pastaLivre.replace(/\\/g, '/').toLowerCase()) ? pastaLivre : workspace });
+      // O nome traduzido pelo modelo ("reference-tux.png" para referencia-tux.png) abriu duas execuções seguidas com ENOENT cru.
+      if (!res.success && /^ENOENT/.test(res.error || '')) {
+        const parecidos = suggestPaths(args.filename, (await window.electronAPI.listTree(workspace))?.files || []);
+        return JSON.stringify({ success: false, error: `File not found: ${args.filename}`, ...(parecidos.length ? { did_you_mean: parecidos } : {}) });
+      }
       if (!res.success) return JSON.stringify(res);
-      return { text: JSON.stringify({ success: true, filename: args.filename, width: res.width, height: res.height, screenshot: 'The image is attached to this result. Inspect its pixels.' }),
+      const lembrete = execution ? '' : lembreteDeCopia(rendersSemCopia(activeChat()?.messages || [], toolCallId, mcpSoLeitura));
+      return { text: JSON.stringify({ success: true, filename: args.filename, width: res.width, height: res.height, ...(res.transparente ? { transparent_background: FUNDO_TRANSPARENTE } : {}), screenshot: res.ladoALado ? `Two pictures side by side: LEFT is the reference (${referencia.nome}), RIGHT is the image you opened. ${COMPARE_COM_A_REFERENCIA}` : 'The image is attached to this result. Inspect its pixels.', ...(lembrete ? { reminder: lembrete } : {}) }),
         image: { path: res.path, dataUrl: res.dataUrl, width: res.width, height: res.height } };
     }
     if (name === 'view_attachment') {
@@ -4585,10 +4618,10 @@ async function runTool(name, args, workspace, toolCallId = '', execution?: ToolE
       const nome = String(args.name || '').trim().toLowerCase();
       const alvo = nome ? anexos.find(a => a.name.toLowerCase() === nome) : anexos[Number(args.index) - 1];
       if (!alvo) return JSON.stringify({ success: false, error: `No attached image ${nome ? `named "${args.name}"` : `at index ${args.index}`} in this conversation.`, attachments: anexos.map((a, i) => ({ index: i + 1, name: a.name })) });
-      const res = await window.electronAPI.readImage(alvo.imagemPath);
+      const res = await window.electronAPI.readImage(alvo.imagemPath, true);
       if (!res?.success) return JSON.stringify({ success: false, error: `The attached image "${alvo.name}" is no longer available on disk. Ask the user to attach it again.` });
       const dims = await new Promise<{ width: number; height: number }>(resolve => { const im = new Image(); im.onload = () => resolve({ width: im.naturalWidth, height: im.naturalHeight }); im.onerror = () => resolve({ width: 0, height: 0 }); im.src = res.dataUrl; });
-      return { text: JSON.stringify({ success: true, name: alvo.name, ...dims, screenshot: 'The image is attached to this result. Inspect its pixels.' }),
+      return { text: JSON.stringify({ success: true, name: alvo.name, ...dims, ...(alvo.fundoTransparente ? { transparent_background: FUNDO_TRANSPARENTE } : {}), screenshot: 'The image is attached to this result. Inspect its pixels.' }),
         image: { path: alvo.imagemPath, dataUrl: res.dataUrl, ...dims } };
     }
     if (name === 'capture_screen' || name === 'computer_action') {
@@ -4682,9 +4715,12 @@ async function runTool(name, args, workspace, toolCallId = '', execution?: ToolE
       if (res.isError) return JSON.stringify({ error: res.text || 'The MCP tool reported an error.' });
       if (!res.success) return JSON.stringify({ error: res.error });
       const texto = encodeToolResult(res.text ?? '');
-      return res.image ? { text: texto, image: res.image } : texto;
+      if (res.image) return { text: texto, image: res.image };
+      const lembrete = execution || !visionEnabled() ? '' : lembreteDeOlhar(scriptsSemOlhar(activeChat()?.messages || [], toolCallId, mcpSoLeitura));
+      return lembrete ? `${texto}\n\n${lembrete}` : texto;
     }
-    return JSON.stringify({ error: `Unknown tool: ${name}.`, hint: 'Use one of the tools provided in this request.' });
+    const completos = [...mcpRota.keys()].filter(n => n.endsWith(`__${name}`));
+    return JSON.stringify({ error: `Unknown tool: ${name}.`, ...(completos.length ? { did_you_mean: completos } : {}), hint: 'Use one of the tools provided in this request.' });
   } catch (err) {
     return JSON.stringify({ success: false, error: err.message });
   }
@@ -5020,8 +5056,9 @@ function classificaErroDeRequisicao(err, apiUrl, model) {
   }
   // Requisição recusada é determinística (o opencode também não repete InvalidRequest):
   // seis tentativas com espera só adiariam o cartão com a resposta do servidor. Ficam de
-  // fora os 4xx que significam "agora não" (timeout, conflito, cedo demais).
-  if (status >= 400 && status < 500 && ![408, 409, 425].includes(status)) {
+  // fora os 4xx que significam "agora não" (timeout, conflito, cedo demais) e o 424, que TGI e
+  // Bedrock usam para "a geração falhou": a mesma requisição passou ao continuar.
+  if (status >= 400 && status < 500 && ![408, 409, 424, 425].includes(status)) {
     return {
       transitorio: false,
       titulo: `O servidor recusou a requisição (HTTP ${status})`,
@@ -5053,7 +5090,7 @@ function classificaErroDeRequisicao(err, apiUrl, model) {
 
 function respostaVazia(result) {
   const m = result && result.message;
-  return !!m && !result.aborted && !result.apiError && result.finishReason !== 'length' && !(m.content && m.content.trim()) && !(m.tool_calls && m.tool_calls.length);
+  return !!m && !result.aborted && result.finishReason !== 'length' && !(m.content && m.content.trim()) && !(m.tool_calls && m.tool_calls.length);
 }
 
 // Chamada em STREAMING (SSE): dispara os callbacks conforme o texto chega e
@@ -5093,7 +5130,7 @@ async function streamChatCompletion({ apiUrl, apiKey, payload, signal, onContent
     });
   } catch (err) {
     if (travou) throw servidorParado();
-    if (err.name === 'AbortError') return { message: { role: 'assistant', content: '', reasoning_content: '', tool_calls: undefined }, usage: null, finishReason: null, aborted: true, apiError: null, timing: { totalMs: 0, ttftMs: 0, genMs: 0 }, timings: null };
+    if (err.name === 'AbortError') return { message: { role: 'assistant', content: '', reasoning_content: '', tool_calls: undefined }, usage: null, finishReason: null, aborted: true, timing: { totalMs: 0, ttftMs: 0, genMs: 0 }, timings: null };
     throw err;
   }
   ultimoByte = Date.now();
@@ -5110,7 +5147,7 @@ async function streamChatCompletion({ apiUrl, apiKey, payload, signal, onContent
     // A marca vai no ERRO, e só quando o campo foi de fato enviado nesta requisição: o
     // teste antigo olhava só o texto, e um 4xx com "invalid argument" por OUTRO motivo,
     // depois de o campo já ter saído, reenviava em looping sem fim e sem espera.
-    if (enviarProgress && response.status >= 400 && response.status < 500 &&
+    if (!/reasoning_content/.test(body) && enviarProgress && response.status >= 400 && response.status < 500 &&
       /return_progress|unrecognized|unknown field|invalid field|unsupported field|extra field|unexpected field|invalid argument/i.test(body)) {
       progressRecusado = chaveProgress;
       erro.progressoRecusado = true;
@@ -5148,7 +5185,7 @@ async function streamChatCompletion({ apiUrl, apiKey, payload, signal, onContent
         if (data === '[DONE]') { viuDone = true; continue; }
         let json;
         try { json = JSON.parse(data); } catch (e) { continue; }
-        if (json.error) { apiError = json.error.message || JSON.stringify(json.error); continue; }
+        if (json.error) { apiError = json.error; continue; }
         if (json.usage) usage = json.usage;
         if (json.timings) timings = json.timings; // llama.cpp: cache_n, prompt_n, prompt_per_second
         if (json.prompt_progress && onProgress) onProgress(json.prompt_progress);
@@ -5182,11 +5219,16 @@ async function streamChatCompletion({ apiUrl, apiKey, payload, signal, onContent
     else throw err;
   }
 
+  // Servidor que falha depois de abrir o stream já respondeu 200: o erro vem num `data:`. Tratado
+  // à parte, ele encerrava a tarefa na primeira falha, até as que passam ao repetir (visto aos 24
+  // min de uma execução: "the prompt names an image that is not registered"; continuar resolveu).
+  if (apiError && !aborted) throw new Error(`HTTP ${statusDoErroNoStream(apiError)}: ${truncate(JSON.stringify({ error: apiError }), 600)}`);
+
   const tool_calls = toolAcc.filter(Boolean);
   // Proxy/túnel que derruba a conexão ociosa (prompt longo processando) ou servidor que
   // reinicia o slot fecham o stream sem finish_reason nem [DONE]. Sem isto a queda chegava
   // ao loop como "o modelo não respondeu nada" e o turno morria sem nova tentativa.
-  const semFim = !aborted && !apiError && !finishReason && !viuDone;
+  const semFim = !aborted && !finishReason && !viuDone;
   if (semFim && !content.trim() && !tool_calls.length)
     throw new Error('Stream interrompido: a conexão fechou antes de qualquer resposta.');
   // O usage vem no último chunk (include_usage): sem ele também, a conexão caiu no meio.
@@ -5205,7 +5247,7 @@ async function streamChatCompletion({ apiUrl, apiKey, payload, signal, onContent
   };
   return {
     message: { role: 'assistant', content, reasoning_content: reasoning, tool_calls: tool_calls.length ? tool_calls : undefined },
-    usage, finishReason, aborted, apiError, timing, timings, cortado: caiuNoMeio && !tool_calls.length
+    usage, finishReason, aborted, timing, timings, cortado: caiuNoMeio && !tool_calls.length
   };
   } finally { clearInterval(vigia); signal.removeEventListener('abort', repassaAbort); }
 }
@@ -5345,6 +5387,7 @@ function caracteresDasMensagens(mensagens): number {
       for (const parte of m.content) if (parte && parte.type === 'text') chars += (parte.text || '').length;
     }
     for (const tc of (m.tool_calls || [])) chars += ((tc.function || {}).arguments || '').length + 24;
+    chars += (m.reasoning_content || '').length;
     chars += 24; // role, tool_call_id e a estrutura de cada mensagem
   }
   return chars;
@@ -5598,12 +5641,27 @@ async function agentTurns(chat) {
         showTyping(0, 'modelo', prazoDoAvisoDeEspera(chat));
         continue; // o reenvio corrige a requisição: não gasta uma das tentativas de erro
       }
+      if (/HTTP 4\d\d/.test(lastErr?.message || '') && /reasoning_content/.test(lastErr.message) && devolveRaciocinio()) {
+        semRaciocinioNaEntrada.add(chaveDoModelo());
+        descartaParcial();
+        mensagensApi = [{ role: 'system', content: buildSystem() }, ...toApiMessages(chat.messages)];
+        logSystem('O servidor não aceita de volta o raciocínio das etapas anteriores; reenviando sem ele.');
+        showTyping(0, 'modelo', prazoDoAvisoDeEspera(chat));
+        continue;
+      }
       // O servidor recusou o return_progress (gateway estrito): a conversa não falhou,
       // só o campo. Reenvia a MESMA mensagem sem ele, sem gastar tentativa — o prefill
       // segue e o túnel recebe o stream.
       if (lastErr && lastErr.progressoRecusado) {
         descartaParcial();
         logSystem('O servidor recusou o progresso do prompt; reenviando sem o campo.');
+        showTyping(0, 'modelo', prazoDoAvisoDeEspera(chat));
+        continue;
+      }
+      if (ultimasImagens > MAX_VISION_IMAGES + 1 && recusaPorImagens(String(lastErr?.message || ''), politica.falhasAteAgora > 0) && encolheJanelaDeVisao(chat)) {
+        descartaParcial();
+        mensagensApi = [{ role: 'system', content: buildSystem() }, ...toApiMessages(chat.messages)];
+        logSystem('O servidor não aguentou todas as imagens da conversa; reenviando só com a referência e as mais recentes.');
         showTyping(0, 'modelo', prazoDoAvisoDeEspera(chat));
         continue;
       }
@@ -5649,12 +5707,6 @@ async function agentTurns(chat) {
 
     hideTyping();
 
-    if (result.apiError) {
-      limpaCardsVivos();
-      appendError(`Erro da API: ${result.apiError}`);
-      break;
-    }
-
     trackUsage(result.usage);
     execucaoAtual.tokens += result.usage?.completion_tokens || execucaoAtual.chars / charsPorToken();
     execucaoAtual.chars = 0;
@@ -5681,7 +5733,10 @@ async function agentTurns(chat) {
     const hasContent = !!(message.content && message.content.trim());
     const stats = buildResponseStats(result.usage, result.timing, result.timings);
     const stored: ChatMessage = { role: 'assistant', content: message.content || '' };
-    if (!aborted && message.tool_calls && message.tool_calls.length > 0) stored.tool_calls = message.tool_calls;
+    if (!aborted && message.tool_calls && message.tool_calls.length > 0) {
+      stored.tool_calls = message.tool_calls;
+      if (message.reasoning_content?.trim()) stored.reasoning_content = message.reasoning_content;
+    }
 
     if (hasContent || stored.tool_calls) {
       if (hasContent && stats) stored.stats = stats; // guarda métricas para reexibir no reload
@@ -5935,12 +5990,24 @@ function compactToolResults(messages) {
   return subs;
 }
 
-// Monta o payload para o servidor: remove reasoning_content e expande anexos no conteúdo do usuário
+// Só volta o raciocínio que o próprio servidor mandou nesse campo; quem o recusar na entrada entra aqui.
+const semRaciocinioNaEntrada = new Set<string>();
+const chaveDoModelo = () => `${state.settings.apiUrl}|${state.settings.model}`;
+const devolveRaciocinio = () => !semRaciocinioNaEntrada.has(chaveDoModelo());
+let ultimoRaciocinioChars = 0;
+
+const FUNDO_TRANSPARENTE = 'shown here over flat gray (#808080), which is not part of the picture';
+const IMAGEM_FORA_DA_JANELA = '\n[This image is no longer attached, to save context: you cannot see it now. If you need it, call the tool that returned it again.]';
+
 function toApiMessages(messages) {
-  const comPrint = visionEnabled() ? recentShotIndexes(messages) : new Set<number>();
+  const visao = visionEnabled();
+  const comPrint = visao ? recentShotIndexes(messages) : new Set<number>();
   // Antes da poda: a reserva dela desconta os tokens de visão das imagens que vão junto.
   ultimasImagens = 0;
   for (const i of comPrint) ultimasImagens += imagensDaMensagem(messages[i]).length;
+  const tetoRaciocinio = (state.modelCtx || ASSUMED_CTX_WHEN_UNKNOWN) * RACIOCINIO_FRACAO * charsPorToken();
+  const raciocinio = podaRaciocinio(messages, tetoRaciocinio, tetoRaciocinio / 2);
+  ultimoRaciocinioChars = devolveRaciocinio() ? raciocinio : 0;
   const compactados = compactToolResults(messages);
   // A contagem sobe a cada turno, então comparar com a anterior avisava de novo toda
   // vez. O usuário só precisa saber UMA vez que a compactação entrou; o estado contínuo
@@ -5977,11 +6044,15 @@ function toApiMessages(messages) {
       ];
     } else if (m.content !== undefined) {
       copy.content = m.content;
+      // O texto do resultado continua dizendo que a imagem está anexada; sem o aviso o modelo
+      // "compara" com pixels que não recebeu.
+      if (visao && m.role === 'tool' && m.image && !comPrint.has(i) && typeof m.content === 'string') copy.content += IMAGEM_FORA_DA_JANELA;
     }
     if (m.role === 'user' && m.duranteExecucao) {
       if (typeof copy.content === 'string') copy.content += '\n\n' + NOTA_DURANTE_EXECUCAO;
       else if (Array.isArray(copy.content) && copy.content[0]?.type === 'text') copy.content[0].text += '\n\n' + NOTA_DURANTE_EXECUCAO;
     }
+    if (m.reasoning_content && devolveRaciocinio()) copy.reasoning_content = m.reasoning_content;
     if (m.tool_calls) copy.tool_calls = sanitizeToolCalls(Array.isArray(podado) ? podado : m.tool_calls);
     if (m.tool_call_id) copy.tool_call_id = m.tool_call_id;
     if (m.name) copy.name = m.name;
@@ -5994,7 +6065,7 @@ function toApiMessages(messages) {
 // o arquivo em vez de simplesmente olhar.
 function buildAttachmentBlock(attachments, comPixels = new Set()) {
   return attachments.map(a => {
-    if (a.imagemPath && comPixels.has(a.imagemPath)) return `[Attached image: ${a.name} — shown below]`;
+    if (a.imagemPath && comPixels.has(a.imagemPath)) return `[Attached image: ${a.name} — shown below${a.fundoTransparente ? `; transparent background: ${FUNDO_TRANSPARENTE}` : ''}]`;
     if (a.binary) {
       if (a.imagemIlegivel && !a.imagemPath) return `[Attached image: ${a.name} (${fmtSize(a.size)}) — the app could not read this image file, so its pixels were not sent. Ask the user to attach it again as PNG or JPEG]`;
       if (a.imagemPath && visionEnabled()) return `[Attached image: ${a.name} (${fmtSize(a.size)}) — not resent with this request to save context; call view_attachment with this name to look at it again]`;
@@ -6283,6 +6354,7 @@ async function guardaImagemDoAnexo(file: File, att: Attachment) {
     const res = await window.electronAPI.saveAttachmentImage(await emPngOuJpeg(dataUrl), file.name);
     if (!res?.success) throw new Error(res?.error || 'imagem não salva');
     att.imagemPath = res.path;
+    if (res.transparente) att.fundoTransparente = true;
     guardaNoCacheDeImagens(res.path, res.dataUrl);
     renderAttachments(); // o aviso de "este modelo não vê imagem" depende do anexo ter path
   } catch (e) { att.imagemIlegivel = true; renderAttachments(); }
@@ -7584,7 +7656,7 @@ async function executeRemoteCommand(c: any) {
       if (isRunning && c.chatId !== state.activeChatId) throw new Error('Outra conversa está em execução.');
       if (!isRunning && c.chatId !== state.activeChatId) { switchChat(c.chatId); await renderActiveChat(); }
       if (!activeChat().path || !state.settings.model) throw new Error('Escolha o projeto e o modelo no Studio.');
-      { const attachments: Attachment[] = []; if (c.images?.length) { if (!Array.isArray(c.images) || c.images.length > 3 || !visionEnabled() || c.images.reduce((bytes, image) => bytes + String(image?.dataUrl || '').length, 0) > 2000000) throw new Error('Selecione um modelo com visão ou reduza as imagens.'); for (const image of c.images) { if (typeof image?.dataUrl !== 'string' || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image.dataUrl)) throw new Error('Imagem inválida.'); const saved = await window.electronAPI.saveAttachmentImage(await emPngOuJpeg(image.dataUrl), String(image.name || 'imagem').slice(0, 100)); if (!saved?.success) throw new Error('Não foi possível salvar a imagem no Studio.'); guardaNoCacheDeImagens(saved.path, saved.dataUrl); attachments.push({ name: String(image.name || 'imagem').slice(0, 100), content: '', binary: true, imagemPath: saved.path, thumb: typeof image.thumb === 'string' && image.thumb.length <= 16000 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image.thumb) ? image.thumb : undefined }); } }
+      { const attachments: Attachment[] = []; if (c.images?.length) { if (!Array.isArray(c.images) || c.images.length > 3 || !visionEnabled() || c.images.reduce((bytes, image) => bytes + String(image?.dataUrl || '').length, 0) > 2000000) throw new Error('Selecione um modelo com visão ou reduza as imagens.'); for (const image of c.images) { if (typeof image?.dataUrl !== 'string' || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image.dataUrl)) throw new Error('Imagem inválida.'); const saved = await window.electronAPI.saveAttachmentImage(await emPngOuJpeg(image.dataUrl), String(image.name || 'imagem').slice(0, 100)); if (!saved?.success) throw new Error('Não foi possível salvar a imagem no Studio.'); guardaNoCacheDeImagens(saved.path, saved.dataUrl); attachments.push({ name: String(image.name || 'imagem').slice(0, 100), content: '', binary: true, imagemPath: saved.path, ...(saved.transparente ? { fundoTransparente: true } : {}), thumb: typeof image.thumb === 'string' && image.thumb.length <= 16000 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image.thumb) ? image.thumb : undefined }); } }
         if (isRunning) { if (filaMensagens.length >= 20) throw new Error('Aguarde as mensagens na fila.'); enfileiraMensagem(c.text, attachments); }
         else void submitUserMessage(c.text, attachments).catch(e => notifica(String(e.message || 'Falha ao enviar mensagem remota.'), 'erro')); }
       break;

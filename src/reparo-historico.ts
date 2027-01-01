@@ -9,7 +9,7 @@ export const RESULTADO_PERDIDO = JSON.stringify({
   error: 'No result: the app closed or the run broke before this tool returned. Check its effects before relying on them.'
 });
 
-type HistoricoReparavel = { messages: ChatMessage[]; podaManualAte?: number; podaAutoAte?: number; visaoDesde?: number };
+type HistoricoReparavel = { messages: ChatMessage[]; podaManualAte?: number; podaAutoAte?: number; visaoDesde?: number; visaoFixa?: number };
 
 // Cada chamada órfã ganha um resultado dizendo que não voltou, logo depois das que voltaram.
 // Devolve quantos resultados entraram. As marcas de poda e de visão são ÍNDICES (ver truncaHistorico no
@@ -33,6 +33,7 @@ export function reparaChamadasSemResposta(chat: HistoricoReparavel): number {
     if ((chat.podaManualAte || 0) >= fim) chat.podaManualAte += novas.length;
     if ((chat.podaAutoAte || 0) >= fim) chat.podaAutoAte += novas.length;
     if ((chat.visaoDesde || 0) >= fim) chat.visaoDesde += novas.length;
+    if ((chat.visaoFixa || 0) >= fim) chat.visaoFixa += novas.length;
     inseridos += novas.length;
     i = fim + novas.length - 1;
   }

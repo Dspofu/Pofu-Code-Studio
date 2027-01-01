@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RetryPolicy, esperaDaTentativa, retryAfterMs } from '../out/retry-policy.js';
+import { RetryPolicy, esperaDaTentativa, retryAfterMs, statusDoErroNoStream } from '../out/retry-policy.js';
 import { MAX_REQUEST_RETRIES, RETRY_AFTER_MAX_MS, RETRY_DELAYS_MS } from '../out/constants.js';
 
 test('a espera cresce a cada falha e para no último degrau', () => {
@@ -67,4 +67,14 @@ test('teto por tipo de falha: servidor travado ganha uma repetição só', () =>
   const p = new RetryPolicy();
   assert.equal(p.proxima('Servidor parado: nada chegou', { maxTentativas: 2 }), 2000);
   assert.equal(p.proxima('Servidor parado: nada chegou', { maxTentativas: 2 }), null);
+});
+
+test('erro dentro do stream: usa o código do corpo e trata o desconhecido como falha do servidor', () => {
+  assert.equal(statusDoErroNoStream({ message: 'the prompt names an image that is not registered (register_image)' }), 500);
+  assert.equal(statusDoErroNoStream('texto solto'), 500);
+  assert.equal(statusDoErroNoStream({ code: 502, message: 'Provider disconnected' }), 502);
+  assert.equal(statusDoErroNoStream({ code: '400' }), 400);
+  assert.equal(statusDoErroNoStream({ type: 'invalid_request_error', code: 'context_length_exceeded' }), 400);
+  assert.equal(statusDoErroNoStream({ type: 'insufficient_quota' }), 429);
+  assert.equal(statusDoErroNoStream({ type: 'authentication_error' }), 401);
 });

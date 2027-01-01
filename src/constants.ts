@@ -9,7 +9,7 @@
 export const system_prompt = (path: string, web_search: boolean, vision: boolean, computer = false, scratch = '') => `You are a senior software engineering assistant with direct access to the local project files. The current working directory is: ${path}.${scratch ? ` You also have a scratch folder, outside the project, to use freely: ${scratch} — put throwaway files there (test scripts, experiments, downloads, notes) instead of in the project, with absolute paths. What the user asked for goes in the project.` : ''} Write your replies in the SAME language the user writes to you in, whatever language this prompt, the code or the comments happen to be in.
 
 WORK CYCLE — investigate → change → verify → report:
-1. INVESTIGATE before acting: list_files, search_files, list_definitions and read_file to understand the structure, the conventions and the style BEFORE creating or changing code. For a large file, list_definitions first and then read only the part you need. Do not assume file names, dependencies or frameworks — check. To find where something is defined or used, search_files is faster and cheaper than reading whole files.
+1. INVESTIGATE before acting: list_files, search_files, list_definitions and read_file to understand the structure, the conventions and the style BEFORE creating or changing code. For a large file, list_definitions first and then read only the part you need. Do not assume file names, dependencies or frameworks — check. A plain greeting gets a plain reply, with no tools. To find where something is defined or used, search_files is faster and cheaper than reading whole files.
 2. DO WHAT WAS ASKED. Re-read the request before answering and check it item by item: a request with three parts needs all three done. If the user points at a specific problem, that problem exists — keep looking until you find it instead of concluding everything is fine.
 3. CHANGE in small steps: one change at a time, each followed by a check. Idiomatic code, following the conventions already present in the project.
 4. VERIFY every change before moving on (see TESTING).
@@ -38,7 +38,10 @@ TESTING AND VERIFICATION — never say it is done without having checked:
 - Web pages: capture_page opens the URL, takes the screenshot and returns the console and network errors.${vision ? ' You DO RECEIVE the image and can see it — describe what appears and compare it against what you expected before concluding.' : ''} The "script" parameter runs JavaScript on the page before the screenshot (clicking, filling in fields), so you can validate interaction, not just appearance.
 - Layout: use full_page: true — the default capture shows only the first fold. If it has to be responsive, take a second screenshot with a smaller width (e.g. 390).
 - A VISUAL DETAIL TASK (alignment, spacing, overlap, crooked text, an element out of place) requires crop_selector on the element in question: the full-page screenshot is scaled down before it reaches you, and that is EXACTLY the kind of defect that disappears in the scaling. Looking at the crop, compare item by item against what the user described — if they pointed at a problem, it is there; do not conclude everything is fine just because it "looks good".
-- After fixing something visual, capture it AGAIN and compare with the previous screenshot. Only claim you fixed it if the difference is visible in the image.
+${vision ? `- Building something visual from a reference (3D model, drawing, page): the first build has EVERY part the reference shows (for a character: body, head, eyes, mouth, arms, feet), each a plain primitive in its flat color, in ONE script that ends with a render framing the whole subject. Before it, ONE script reads the reference once and completely: the color of each part and, row by row, the left and right edge of the silhouette and of each part. Build from those numbers, in the units of the work, right away: once two scripts have measured, the next call builds. Do not work the whole model out in your head first: a rough build you can look at shows in seconds what planning coordinates takes minutes to guess. When a guide splits the start into passes (silhouette, proportion, color…), do them all in that one script and refine afterwards.
+- Then repeat: LOOK at the render, adjust the part with the biggest mismatch in one short script, look again. Adjust the existing part instead of rebuilding it, and leave alone the ones that already work. A number that matches does not settle it: what counts is how the render looks. When the same defect survives two fixes, the cause is elsewhere: hide the parts one at a time, render, and fix the part whose absence removes it. Never copy the visible outline of a part that something else covers in the reference: give it its full shape and let the other part cover it.
+- Whenever a render is the best so far, save a copy of the work. If a later one looks worse OVERALL than that best one, bring the affected part back from the copy instead of rebuilding it. In 3D, render a second angle (three-quarter or side) as soon as every part exists, and again before delivering: a part that matches from the front can be a slab from the side. Work that only a guide asks for (turntable, animation, rig) is not part of the request: leave it out unless the user asked for it.
+` : ''}- After fixing something visual, capture it AGAIN and compare with the previous screenshot. Only claim you fixed it if the difference is visible in the image.
 - Do NOT claim what you did not observe. "Responsive", "no errors", "working" only go in the summary with a screenshot, test output or HTTP response backing them up. If you could not verify something, say so — that is worth more than a nice-looking, wrong report.
 - When you are done, stop the servers you started with stop_process.
 
@@ -52,6 +55,7 @@ TOOLS:
 - Use delegate_tasks for independent investigations or reviews that benefit from parallel work. Give each subagent a self-contained task with paths, constraints and the evidence needed. Only summaries return to you; read the relevant files yourself before editing. Keep simple tasks local.
 - Prefer the dedicated tools (read_file, write_file, edit_file, search_files, create_directory, delete_file, http_request) over the equivalent shell commands — they are safer, behave the same on Linux and Windows, and return structured results.
 - A slow process (npm install, a build, a test suite) went to the background and you need its result: call wait_for_process(pid) ONCE. Polling read_process_output speeds up nothing and burns context. Servers never end — do not wait on them.
+- Not sure a function or option exists in the installed version of a library or program? Print its __doc__, --help or dir() before using it: guessed names are the most common cause of a failed script.
 - Use what is already installed. Before downloading a package from the network (npx, pip install, apt), see whether what the machine already has can do it — for example "python3 -m http.server" or "node --run" to serve static files. Downloading is slow and fails without internet.
 - NEVER call a tool that spends the user's money or credits (paid generation, purchases, paid APIs) without the user's explicit go-ahead in this conversation; state the cost first when you know it.
 - Be explicit about assumptions and limitations. If something could not be validated, say so plainly instead of claiming it works.`
@@ -220,6 +224,8 @@ export const KEEP_RECENT_TOOL_RESULTS = 6;    // resultados recentes que nunca s
 // 270 requisições: podando o mínimo, 117 requisições quebravam o cache e a conta com
 // desconto de cache chegava a DOBRAR; com a folga, 5 quebras e ~50% de economia.
 export const PODA_FOLGA = 0.6;
+// Parte do contexto que o raciocínio das etapas anteriores pode ocupar (ver podaRaciocinio).
+export const RACIOCINIO_FRACAO = 0.5;
 // Ganho mínimo, em fração do orçamento, para a marca da poda andar quando nem andando o
 // histórico cabe. Encurtar um resultado de 200 caracteres a cada turno não aliviava nada e
 // quebrava o cache inteiro num modelo híbrido (ver src/poda.ts).
@@ -238,14 +244,19 @@ export const CLIP_MIN_CHARS = 1024;
 // (src/janela-visao.ts) JUNTA imagens até VISAO_TETO_IMAGENS e então salta de uma vez até
 // sobrarem as MAX_VISION_IMAGES mais recentes: mandar sempre só as 2 últimas tirava uma
 // imagem do meio da conversa a cada print novo, e o servidor reprocessava tudo depois dela
-// (num modelo híbrido, a conversa inteira). O teto é uma fração do contexto: com 32k cabem 3,
-// com 128k ou mais, 8.
+// (num modelo híbrido, a conversa inteira). O teto é uma fração do contexto: com 32k cabem 5,
+// com 128k, 22 e com 240k ou mais, 40. Era 8, e um trabalho de modelagem passava disso em 12
+// minutos: cada salto custou 140 s de releitura para poupar ~1000 tokens por imagem.
 export const MAX_VISION_IMAGES = 2;
-export const VISAO_TETO_IMAGENS = 8;
-export const VISAO_FRACAO_CONTEXTO = 0.1;
+export const VISAO_TETO_IMAGENS = 40;
+export const VISAO_FRACAO_CONTEXTO = 0.17;
 // Estimativa por imagem para o teto e para a reserva da poda: um print de 1024 px de largura
 // dá ~770 tokens em patches de 32 px (Qwen3.5/Qwen4) e ~1000 em patches de 28 px (Qwen2.5-VL).
 export const TOKENS_POR_IMAGEM = 1000;
+// Acima disto a imagem vai ao modelo em JPEG. Quarenta renders em PNG deram 48 MB, e o servidor
+// recusou o corpo com 413 (24 MB passou); em JPEG os mesmos quarenta deram 3,4 MB. Abaixo, o PNG
+// fica: print de interface é leve e o texto dele não ganha borrão.
+export const IMAGEM_PNG_MAX_BYTES = 400 * 1024;
 
 // Acima disto as definições de um servidor MCP pesam como uma conversa inteira em CADA requisição (o Higgsfield
 // remoto expõe 184 ferramentas, ~100 mil tokens): a lista avisa e sugere escolher as ferramentas com "tools".

@@ -14,7 +14,7 @@ global.fetch = (url, ...args) => String(url).startsWith('https://api.github.com/
 const PARCIAL = 'O projeto se divide em três partes: o processo **main**, que cuida das janelas e do acesso a arquivos; o **preload**, que expõe essas capacidades à interface; e o';
 // Chat salvo com o app fechado no meio de uma ferramenta: a chamada ficou sem resposta.
 const ORFAO = { id: 'orfao', name: 'Chat com chamada sem resposta', path: workspace, messages: [{ role: 'user', content: 'Capture a página' }, { role: 'assistant', content: '', tool_calls: [{ id: 'call_orfa', type: 'function', function: { name: 'capture_page', arguments: '{"url":"http://127.0.0.1:9/"}' } }] }] };
-let mode = 'retry', falhaUnica = false, quedas = 0, chatTimes = [], bodies = [], syncTimes = [], blockedSave = false, releaseSave, saveEntered;
+let recusas = 0, mode = 'retry', falhaUnica = false, quedas = 0, chatTimes = [], bodies = [], syncTimes = [], blockedSave = false, releaseSave, saveEntered;
 // Retém o último salvamento para reproduzir um envio na janela de encerramento do turno.
 const originalHandle = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, handler) => originalHandle(channel, channel === 'save-store' ? async (...args) => {
@@ -39,13 +39,20 @@ const server = createServer(async (req, res) => {
   // O Chromium reenvia sozinho o que caiu num socket keep-alive reaproveitado: derrubar duas
   // seguidas garante que a queda chegue ao app, com ou sem esse reenvio.
   if (quedas > 0) { quedas--; return req.socket.destroy(); }
-  if (mode === 'auth' || mode === 'cancel' || mode === 'retry' && chatTimes.length === 1 || mode === 'fail-once' && unica) { res.statusCode = mode === 'auth' ? 401 : 503; return res.end(JSON.stringify({ error: { message: 'Synthetic failure' } })); }
+  if (mode === 'auth' || mode === 'cancel' || mode === 'retry' && chatTimes.length === 1 || mode === 'fail-once' && unica || mode === 'dependencia' && unica) { res.statusCode = mode === 'auth' ? 401 : mode === 'dependencia' ? 424 : 503; return res.end(JSON.stringify({ error: { message: 'Synthetic failure' } })); }
   res.setHeader('Content-Type', 'text/event-stream');
   if (mode === 'stall' || mode === 'stall-once' && unica) { res.write('data: ' + JSON.stringify({ choices: [], prompt_progress: { total: 5000, cache: 0, processed: 2403, time_ms: 10 } }) + '\n\n'); return; }
   if (mode === 'cut' && unica) return res.end();
+  // Servidor que falha depois do 200: o erro vem dentro do stream, com texto já escrito.
+  if (mode === 'stream-error' && unica || mode === 'stream-refuse') { res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: PARCIAL } }] }) + '\n\n'); return res.end('data: ' + JSON.stringify({ error: { message: 'the prompt names an image that is not registered', ...(mode === 'stream-refuse' ? { type: 'invalid_request_error' } : {}) } }) + '\n\n'); }
   // Conexão que fecha no meio: sem finish_reason, sem usage e sem [DONE].
   if (mode === 'cut-text' && unica) { res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: PARCIAL } }] }) + '\n\n'); return res.end(); }
   if (mode === 'cut-tool' && unica) { res.write('data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_cut', type: 'function', function: { name: 'read_file', arguments: '{"filename": "pac' } }] } }] }) + '\n\n'); return res.end(); }
+  if (mode === 'pensa' || mode === 'pensa-recusa') {
+    if (mode === 'pensa-recusa' && body.messages.some(m => m.reasoning_content)) { recusas++; res.statusCode = 400; return res.end(JSON.stringify({ error: { message: 'Unknown field: reasoning_content' } })); }
+    const fim = body.messages.at(-1).role === 'tool', d = fim ? { content: 'FIM' } : { reasoning_content: 'DECIDI ' + mode, tool_calls: [{ index: 0, id: 'call_' + mode, type: 'function', function: { name: 'list_files', arguments: '{}' } }] };
+    return res.end('data: ' + JSON.stringify({ choices: [{ delta: d, finish_reason: fim ? 'stop' : 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n');
+  }
   const vazio = mode === 'empty' || mode === 'reasoning' || mode === 'empty-once' && unica;
   const delta = mode === 'reasoning' ? { reasoning_content: 'Vou pensar e parar.' } : { content: vazio ? '' : 'RESPOSTA ' + bodies.at(-1).messages.at(-1).content };
   res.end('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: 'stop' }], usage: { prompt_tokens: 8192, completion_tokens: 20, total_tokens: 8212 } }) + '\n\ndata: [DONE]\n\n');
@@ -131,14 +138,37 @@ async function main() {
     mode = 'success'; blockedSave = true; const entered = new Promise(ok => { saveEntered = ok; }); const before = bodies.length;
     await send('PRIMEIRA'); await entered; await send('continue'); releaseSave();
     await until(`document.getElementById('chat-box').textContent.includes('RESPOSTA continue')`); await idle();
-    assert.equal(bodies.length, before + 2); assert.equal(bodies.at(-1).messages.at(-1).content, 'continue');
-    assert.equal(bodies.at(-1).messages.filter(m => m.role === 'user' && m.content === 'continue').length, 1);
+    assert.equal(bodies.length, before + 2); assert.match(bodies.at(-1).messages.at(-1).content, /^continue\n\n\[System: The user sent this/);
+    assert.equal(bodies.at(-1).messages.filter(m => m.role === 'user' && m.content?.startsWith?.('continue')).length, 1);
   });
   const cartoesVazios = () => js(`[...document.querySelectorAll('.error-card')].filter(c=>c.textContent.includes('O modelo não enviou uma resposta')).length`);
   await check('resposta vazia uma vez é repetida sozinha, sem cartão de erro', async () => {
     mode = 'empty-once'; falhaUnica = true; const before = bodies.length;
     await send('VAZIO1'); await until(`document.getElementById('chat-box').textContent.includes('RESPOSTA VAZIO1')`); await idle();
     assert.equal(bodies.length, before + 2); assert.equal(await cartoesVazios(), 0);
+  });
+  await check('erro dentro do stream (depois do 200) é repetido e descarta o parcial', async () => {
+    mode = 'stream-error'; falhaUnica = true; const before = bodies.length;
+    await send('ERROSTREAM'); await until(`document.querySelector('.retry-card')?.textContent.includes('erro interno')`);
+    assert.equal(await js(`[...document.querySelectorAll('#chat-box .md-body')].at(-1)?.textContent.includes(${JSON.stringify(PARCIAL)}) || false`), false);
+    await until(`document.getElementById('chat-box').textContent.includes('RESPOSTA ERROSTREAM')`, 20000); await idle();
+    assert.equal(bodies.length, before + 2);
+  });
+  await check('HTTP 424 (geração falhou no servidor) é repetido', async () => {
+    mode = 'dependencia'; falhaUnica = true; const before = bodies.length;
+    await send('ERRO424'); await until(`document.getElementById('chat-box').textContent.includes('RESPOSTA ERRO424')`, 20000); await idle();
+    assert.equal(bodies.length, before + 2);
+  });
+  await check('o raciocínio de uma etapa volta ao modelo na seguinte; servidor que recusa o campo segue sem ele', async () => {
+    mode = 'pensa'; await send('PENSE'); await until(`document.getElementById('chat-box').textContent.includes('FIM')`); await idle();
+    assert.equal(bodies.at(-1).messages.at(-2).reasoning_content, 'DECIDI pensa');
+    mode = 'pensa-recusa'; await send('PENSE OUTRA'); await until(`document.getElementById('chat-box').textContent.split('FIM').length > 2`); await idle();
+    assert.equal(recusas, 1); assert.ok(bodies.at(-1).messages.every(m => !m.reasoning_content));
+  });
+  await check('recusa dentro do stream não é repetida', async () => {
+    mode = 'stream-refuse'; const before = bodies.length;
+    await send('RECUSASTREAM'); await until(`document.getElementById('chat-box').textContent.includes('O servidor recusou a requisição (HTTP 400)')`); await idle();
+    assert.equal(bodies.length, before + 1);
   });
   await check('stream cortado sem resposta conta como queda e tenta de novo', async () => {
     mode = 'cut'; falhaUnica = true; const before = bodies.length;

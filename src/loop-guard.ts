@@ -36,7 +36,7 @@ export function resultadoEmAndamento(resultado: string) {
 
 // Campos que mudam a cada execução sem que o resultado mude de verdade: sem tirá-los, dois
 // `cat` que falham igual teriam PIDs diferentes e nunca contariam como repetição.
-const VOLATEIS = new Set(['pid', 'uptimeSec', 'ms', 'result_id', 'snapshotId', 'mtimeMs', 'startedAt', 'elapsedMs']);
+const VOLATEIS = new Set(['pid', 'uptimeSec', 'ms', 'result_id', 'snapshotId', 'mtimeMs', 'startedAt', 'elapsedMs', 'reminder']);
 
 function ordenado(v: any, ignoraVolateis = false): any {
   if (Array.isArray(v)) return v.map(item => ordenado(item, ignoraVolateis));

@@ -46,6 +46,8 @@ são da INTERFACE e continuam em pt-BR.
 | [src/types.d.ts](src/types.d.ts) | Tipos GLOBAIS (o arquivo não exporta nada de propósito): `Settings`, `Chat`, `ChatMessage`, `ElectronAPI`, `ProcEntry`. Main e renderer os enxergam sem importar. |
 | [src/websearch.js](src/websearch.js) | **Arquivo gerado** — não edite, e não converta para `.ts`. Saída do `tsc` sobre o módulo portátil `…/chat/src/lib/websearch.ts`, mantido em OUTRO repositório. Os tipos dele estão em [src/websearch.d.ts](src/websearch.d.ts). |
 | [src/computer.ts](src/computer.ts), [src/computer-windows.ts](src/computer-windows.ts), [src/computer-tools.ts](src/computer-tools.ts) | Captura real de monitores, mouse/teclado nativos no Windows e schemas visuais; permissão separada e capturas descartadas após uma ação. |
+| [src/lembrete-copia.ts](src/lembrete-copia.ts) | Avisos que vão NO RESULTADO da ferramenta quando o trabalho mora num programa controlado por MCP: guardar cópia (a cada três renders sem salvar) e construir (a partir da segunda medição da referência sem nada montado). Também acha a referência do pedido (`referenciaDoRender`) e pede para olhar depois de três scripts sem imagem. Puro, testável em Node. |
+| [src/transparencia.ts](src/transparencia.ts) | Compõe sobre cinza a imagem com fundo transparente antes de ela ir ao modelo. Puro, testável em Node. |
 | [src/model-vision.ts](src/model-vision.ts) | Visão por capabilities ou modalidades de entrada do modelo selecionado. |
 | `vendor/` | Libs offline do RENDERER (tailwind, marked, purify, highlight). Sem CDN. |
 | `build/`, `dist/` | Recursos e saída do electron-builder. |
@@ -231,6 +233,12 @@ que a ausência dele.
   nenhuma com o arquivo mencionado. Por isso o campo da imagem tem nome próprio e o
   `read-image` confere a assinatura do arquivo (PNG/JPEG/GIF/BMP/WEBP) antes de devolver:
   imagem faltando é ruim, turno morto é pior.
+- **PNG com fundo transparente vai ao modelo sobre CINZA** (`achataTransparencia`, no
+  `gravaImagemParaModelo` e no `save-attachment-image`): o servidor descarta o alfa e o pixel
+  transparente costuma ser preto por baixo. Recriando o Tux a partir de um recorte, o modelo viu
+  "corpo preto sobre fundo preto", escreveu três scripts para separar os dois e desenhou a
+  iluminação em cima disso. Cinza médio e não branco, porque logo branco vazado sumiria. O
+  resultado leva `transparent_background`, senão o cinza seria lido como parte da figura.
 - **Prints e visão**: `capture_page` abre a URL numa `BrowserWindow` oculta (`offscreen: true`,
   necessário para o `capturePage()` não sair em branco) e devolve `{ text, image }`. O PNG vai
   para `userData/screenshots`; no histórico fica só o **caminho** (o base64 mora em `shotCache`,
@@ -245,7 +253,7 @@ que a ausência dele.
   valida só a primeira dobra e declara "tudo certo" sem ter visto o rodapé.
 - **Quais imagens voltam como pixels é uma JANELA que só anda em saltos**
   (`src/janela-visao.ts`, marca `chat.visaoDesde`, mesma ideia do `podaAutoAte`): ela junta
-  imagens até um teto (10% do contexto, de `MAX_VISION_IMAGES` a `VISAO_TETO_IMAGENS`) e
+  imagens até um teto (17% do contexto, de `MAX_VISION_IMAGES` a `VISAO_TETO_IMAGENS`, 40) e
   então pula de uma vez até sobrarem as `MAX_VISION_IMAGES` mais recentes. Era "sempre as 2
   últimas": a cada print novo (capture_page, capture_screen, imagem de resultado MCP) a mais
   antiga saía do MEIO da conversa, o prefixo mudava ali e o servidor reprocessava tudo depois
@@ -255,6 +263,32 @@ que a ausência dele.
   reprocessados); a janela quebra uma vez, no salto (10 mil). O `shotCache` precisa caber a
   janela inteira (senão a imagem some do payload por despejo), e as imagens enviadas entram
   na reserva da poda (`ultimasImagens` × `TOKENS_POR_IMAGEM`).
+  O salto guarda também a primeira imagem do pedido atual (`chat.visaoFixa`): recriando um desenho
+  em 3D, a referência era a mais antiga e saía no 1º salto, e o modelo passou a remedi-la por
+  script em vez de modelar. A `fixa` só é escolhida no salto, e é índice como as outras marcas
+  (`truncaHistorico`, `reparaChamadasSemResposta`). Resultado cuja imagem ficou de fora leva
+  `IMAGEM_FORA_DA_JANELA`: o texto dele continua dizendo "attached to this result".
+- **Muitas imagens por requisição esbarram no SERVIDOR, não no contexto**: cada uma custa ~1000
+  tokens, mas quarenta renders em PNG somaram 48 MB e o pofuserver recusou com 413 (`BODY_LIMIT` de
+  30 MB) — daí o JPEG acima de `IMAGEM_PNG_MAX_BYTES` (`dataUrlParaModelo`, usado por quem grava e
+  por quem relê do disco, para a imagem não mudar entre um envio e outro). E ele gasta de 4 a 5 s
+  por imagem que não tem em cache, calado, com a conexão fechada aos 30 s por uma página HTML de
+  erro com status 200: depois de um reinício do servidor, o histórico cheio falharia em toda
+  tentativa. Por isso `encolheJanelaDeVisao` salta já para a referência e as recentes no 413, ou na
+  segunda queda seguida sem resposta. O airun de antes de 01/01/2027 guardava só 16 imagens: com
+  19 no pedido ele responde 500 "image that is not registered", e a mesma proteção atende.
+- **Render de programa MCP volta AO LADO da referência** (`ladoALado` no main, `referenciaDoRender`):
+  recriando o Tux no Blender, a referência tinha ficado 60 mensagens atrás e o modelo comparava de
+  memória — escreveu "olhos com pupilas" e "aceitável" para olhos tapados, e encerrou. Agora o
+  `view_image` de um render devolve uma imagem só, referência à esquerda e render à direita, com a
+  ordem de comparar parte por parte. Na execução seguinte, mesmo pedido, ele viu que o modelo
+  estava espelhado e refez os pés. A referência é a primeira imagem do pedido aberta ANTES de mexer
+  no programa externo, ou o anexo do usuário.
+- **O raciocínio das etapas anteriores VOLTA ao modelo** (`reasoning_content` nas mensagens com
+  `tool_calls`): sem ele, o modelo esquecia por que tinha feito cada coisa e refazia do zero peças
+  que já estavam boas. `podaRaciocinio` limita a `RACIOCINIO_FRACAO` do contexto e apaga do mais
+  antigo, de uma vez (cache de prefixo). Servidor que recusa o campo com 4xx entra em
+  `semRaciocinioNaEntrada` e a mesma mensagem é reenviada sem ele.
 - **Print da página inteira NÃO estica a janela**: era assim, e todo elemento de `100vh` esticava
   junto — o hero ocupava o print inteiro e as seções de baixo nunca apareciam (medido). Agora o
   `Page.captureScreenshot` do protocolo de depuração desenha além da janela
@@ -360,6 +394,12 @@ que a ausência dele.
   campo foi enviado naquela requisição; (2) `result` precisa ser zerado a cada volta — uma
   resposta vazia seguida de uma queda mostrava "o modelo não enviou uma resposta" no lugar
   do erro de rede.
+- **Erro DENTRO do stream também passa pela política de tentativas** (`statusDoErroNoStream`): servidor
+  que falha depois de abrir o stream já respondeu 200, e o erro vem num `data: {"error": …}`. Ele
+  encerrava a tarefa na primeira falha com "Erro da API", sem repetir nem compactar. Visto aos 24 min
+  de uma execução no pofuserver ("the prompt names an image that is not registered"); continuar, com
+  o mesmo payload, resolveu. Agora vira `HTTP <status>` com o código do corpo, e 500 sem código. O 424 também
+  é repetido (TGI e Bedrock o usam para "a geração falhou"): parou a mesma execução uma segunda vez.
 - **Resposta vazia é tentada de novo**: 200 com `finish_reason: stop` e nada além de
   raciocínio (o Qwen fecha depois do `<think>` ou escreve o tool_call DENTRO dele, mais
   comum com raciocínio alto e contexto cheio de saída de processo) era tratado como fim do
@@ -534,7 +574,8 @@ que a ausência dele.
   CVE-2024-27980, e args em array com `shell: true` é depreciado; por isso o `fechar` derruba
   a ÁRVORE (o PID é do `cmd.exe`). `mcp-sync` mantém conectado o servidor cuja config não
   mudou (reconectar um `npx` custa segundos) e sobe tudo em segundo plano: nem a janela nem o
-  modal esperam. `isError` é erro da FERRAMENTA (vai ao modelo com o texto do servidor); sem
+  modal esperam. O main avisa a CADA servidor (`mcp-changed`): aplicando o estado só no fim, um
+  `uvx` que não respondia segurava por 90 s as ferramentas dos remotos que já tinham conectado. `isError` é erro da FERRAMENTA (vai ao modelo com o texto do servidor); sem
   `success` e sem `isError` é o transporte que caiu. Ferramenta MCP não segue o fluxo de
   quatro passos: o schema vem do servidor e o `TOOL_META` é preenchido na hora.
   **Servidor grande é carregado sob demanda** (`src/mcp-adiadas.ts`): acima de
@@ -543,7 +584,10 @@ que a ausência dele.
   para o FIM da lista, para não mexer no prefixo em cache). Medido num chat real com o Higgsfield: o
   primeiro pedido, com 543 caracteres de histórico, cobrou 135.900 tokens de prompt. Chamar uma
   adiada sem carregar também roda (o nome está no índice) e ela passa a ir com o schema. O
-  `toolset` é recalculado a cada etapa do `while` por causa disso. Argumento embrulhado num campo
+  `toolset` é recalculado a cada etapa do `while` por causa disso. A busca por palavra-chave vê também
+  as ferramentas DIRETAS e, quando a consulta cita um servidor, só as dele: procurando só nas adiadas,
+  "blender render … batch camera" carregou oito do Higgsfield (três geradores pagos) com as do Blender
+  já no payload, e o schema novo zerou o cache (45 s até o primeiro token). Argumento embrulhado num campo
   que o schema não tem (`{"prompt":{"preset":…}}`) é desembrulhado (`desembrulhaArgs`): o servidor
   ignorou o campo e devolveu 53 mil caracteres de lista de presets.
   Imagem no resultado vira print, pelo mesmo `gravaImagemParaModelo` do `view_image`: a
@@ -565,7 +609,9 @@ que a ausência dele.
   abertura da segunda chave (`"new_text": "…",old_text":"…"`). O lote virava "Empty old_text"
   e o agente passou a editar pelo PowerShell. A aspa é reposta só nas chaves que o schema
   declara e só depois de o JSON falhar como veio; se nem assim abrir, o erro diz que o `edits`
-  é texto inválido, em vez de "Empty old_text".
+  é texto inválido, em vez de "Empty old_text". Quebra de linha crua dentro da string
+  (um `args` com script Python em que o modelo escapou todas menos uma) também é escapada antes de
+  desistir; o que não abre volta dizendo que `args` é texto inválido.
 - **Subagente no limite de turnos escreve o relatório**: antes voltava só a última frase solta
   ("Let me verify…") e as leituras se perdiam; em conversas reais, 8 de 12 pararam assim. O
   turno final mantém as ferramentas no payload (prefixo em cache) e proíbe chamá-las.

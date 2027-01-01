@@ -105,7 +105,7 @@ const server = createServer(async (req, res) => {
         if (!delegated) return emit(res, { tool: 'delegate_tasks', id: 'parent-' + user.toLowerCase(), args: { tasks: transportTasks[user] } });
         return emit(res, { content: 'PARENT_' + user.slice('BATCH_'.length) + '_DONE' });
       }
-      if (user === 'continue') return emit(res, { content: 'PARENT_CONTINUE_DONE' });
+      if (user.startsWith('continue')) return emit(res, { content: 'PARENT_CONTINUE_DONE' });
       return emit(res, { content: 'PARENT_FIXTURE_DONE' });
     }
     childBodies.push(entry);
@@ -308,7 +308,7 @@ async function main() {
     await send('continue'); assert.equal((await snapshot()).queued, 1);
     queueChildren.release(); await until(`document.getElementById('chat-box').textContent.includes('PARENT_CONTINUE_DONE')`); await idle();
     const messages = await history(); assert.equal(messages.filter(m => m.role === 'user' && m.content === 'continue').length, 1);
-    assert.equal(parentBodies.filter(entry => entry.body.messages.at(-1)?.content === 'continue').length, 1);
+    assert.equal(parentBodies.filter(entry => entry.body.messages.at(-1)?.content?.startsWith?.('continue\n\n[System:')).length, 1);
     for (const call of messages.filter(m => m.role === 'assistant').flatMap(m => m.tool_calls || []))
       assert.equal(messages.filter(m => m.role === 'tool' && m.tool_call_id === call.id).length, 1, 'cada chamada do pai deve ter um resultado');
   });

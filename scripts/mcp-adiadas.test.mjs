@@ -60,3 +60,49 @@ test('argumentos embrulhados num campo fora do schema são desembrulhados', () =
   assert.equal(desembrulhaArgs({ prompt: { preset: 'x' }, preset: 'y' }, schema).campo, null);
   assert.equal(desembrulhaArgs({ prompt: { preset: 'x' } }, { type: 'object' }).campo, null);
 });
+
+test('busca por ferramenta que já está no payload aponta para ela e não carrega as de outro servidor', () => {
+  const longe = [
+    f('higgsfield', 'generate_image_batch', 'Submit 1-12 independent image generations in parallel.'),
+    f('higgsfield', 'generate_video_batch', 'Submit 1-12 independent video generations in parallel.'),
+    f('higgsfield', 'project_camera_media', 'Save a confirmed camera recording or shot to its project.'),
+    f('higgsfield', 'scene_builder_3d_query_python', 'Inspect the latest settled Blender scene without committing changes.')
+  ];
+  const diretas = [
+    f('higgsfield-blender', 'bl_render', 'Renders the active scene to an image.'),
+    f('higgsfield-blender', 'bl_screenshot', 'Captures the Blender viewport.'),
+    f('higgsfield-blender', 'bl_set_material', 'Sets a Principled material.')
+  ];
+  const r = resolveCarga({ query: 'blender render screenshot blockout checkpoint batch primitive material camera validate' }, longe, diretas);
+  assert.deepEqual(r.carregar, []);
+  assert.deepEqual(r.jaDisponiveis.map(x => x.tool).sort(), ['bl_render', 'bl_screenshot', 'bl_set_material']);
+  const texto = respostaDaCarga(r.carregar, r.naoAchadas, new Set(), r.jaDisponiveis);
+  assert.match(texto, /^Already in your tool list.*mcp__higgsfield-blender__bl_render/);
+  assert.doesNotMatch(texto, /Loaded|error/);
+});
+
+test('ferramenta direta pedida pelo nome não vira busca nem erro', () => {
+  const r = resolveCarga({ names: ['bl_render'] }, adiadas, [f('higgsfield-blender', 'bl_render', 'Renders the active scene.')]);
+  assert.deepEqual(r.carregar, []);
+  assert.deepEqual(r.jaDisponiveis.map(x => x.tool), ['bl_render']);
+  assert.deepEqual(r.naoAchadas, []);
+});
+
+test('nome do servidor na consulta desempata e o resultado fraco fica de fora', () => {
+  const r = resolveCarga({ query: 'blender render' }, [...adiadas, f('higgsfield', 'render_timeline', 'Renders clips.')]);
+  assert.equal(r.carregar[0].nome, 'mcp__blender__render');
+  assert.ok(!r.carregar.some(x => x.tool === 'balance'));
+});
+
+test('servidor citado que já está inteiro no payload responde com todas as ferramentas dele', () => {
+  const diretas = [
+    f('higgsfield-blender', 'bl_get_scene_summary', 'Return a compact summary of the active scene and its render engine.'),
+    f('higgsfield-blender', 'bl_execute', 'Run arbitrary Python inside the connected Blender.')
+  ];
+  const r = resolveCarga({ query: 'blender scene render checkpoint material' }, adiadas.filter(x => x.server !== 'blender'), diretas);
+  assert.deepEqual(r.carregar, []);
+  assert.deepEqual(r.jaDisponiveis.map(x => x.tool).sort(), ['bl_execute', 'bl_get_scene_summary']);
+  assert.match(respostaDaCarga(r.carregar, r.naoAchadas, new Set(), r.jaDisponiveis, r.servidorInteiro), /bl_execute.*no other tools here/);
+  // Servidor citado que ainda tem ferramenta para carregar não pode dizer que acabou.
+  assert.equal(resolveCarga({ query: 'blender render' }, adiadas, diretas).servidorInteiro, false);
+});

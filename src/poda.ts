@@ -185,3 +185,20 @@ export function bloqueiosRepetidos(messages: MsgPoda[]): Set<number> {
   }
   return fora;
 }
+
+// O raciocínio das etapas anteriores volta ao modelo. Sem ele, cada passo começava sem saber o que o
+// anterior decidiu: montando um personagem em 3D, o modelo refez as mesmas nadadeiras cinco vezes, cada
+// uma com outra forma. O teto existe porque um passo sozinho pode pensar 30 mil tokens; quando passa,
+// os mais antigos saem de uma vez até o alvo (saltos raros, pelo cache de prefixo) e são apagados da
+// própria mensagem, então não há marca para manter em dia.
+export function podaRaciocinio(messages: { reasoning_content?: string }[], teto: number, alvo: number): number {
+  let total = messages.reduce((n, m) => n + (m.reasoning_content || '').length, 0);
+  if (total <= teto) return total;
+  for (const m of messages) {
+    if (total <= alvo) break;
+    if (!m.reasoning_content) continue;
+    total -= m.reasoning_content.length;
+    delete m.reasoning_content;
+  }
+  return total;
+}

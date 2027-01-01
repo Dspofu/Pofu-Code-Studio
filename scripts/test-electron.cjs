@@ -254,7 +254,7 @@ async function main() {
     await espera(300);
     assert.equal(await barra(), 'PEDIDO_DOIS agora corrija o bug');
     await js(`(() => { const b = document.getElementById('chat-box'), um = document.querySelectorAll('.message.user')[0]; b.scrollTop = um.offsetTop + 600; })()`);
-    await espera(200);
+    for (let i = 0; i < 30 && await barra() !== 'PEDIDO_UM explique o projeto'; i++) await espera(100);
     assert.equal(await barra(), 'PEDIDO_UM explique o projeto');
     win.showInactive(); // a rolagem suave só anima com a janela visível
     await js(`document.getElementById('pedido-topo-btn').click()`);
@@ -637,6 +637,7 @@ async function main() {
     await esperaMcp(`nomes.includes('mcp__fake__somar')`, 'MCP did not connect');
     assert.deepEqual(await mcpNomes(), ['mcp__fake__somar', 'mcp__fake__anotar', 'mcp__fake__falhar', 'mcp__fake__print']);
     assert.equal(await tool('mcp__fake__somar', { a: 2, b: 3 }), '5');
+    assert.deepEqual(data(await tool('somar', { a: 2, b: 3 })).did_you_mean, ['mcp__fake__somar']);
     assert.match(data(await tool('mcp__fake__falhar', {})).error, /falha proposital/);
     const print = await tool('mcp__fake__print', {});
     assert.equal(typeof print, 'object', 'imagem do MCP volta como print, não só texto');
@@ -656,6 +657,19 @@ async function main() {
     assert.match(await js(`document.getElementById('settings-dirty').innerText`), /MCP: o JSON não é válido/);
     await js(`(() => { const t = document.getElementById('input-mcp'); t.value = ''; t.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('btn-save-settings').click(); })()`);
     await esperaMcp(`!nomes.some(n => n.startsWith('mcp__'))`, 'MCP tools were not removed');
+  });
+  await check('MCP: servidor que não responde não segura as ferramentas dos outros', async () => {
+    const fake = resolve('scripts/fixtures/mcp-fake.mjs');
+    const salva = texto => js(`(() => { document.getElementById('btn-open-settings').click(); const t = document.getElementById('input-mcp'); t.value = ${JSON.stringify(texto)}; t.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('btn-save-settings').click(); })()`);
+    const espera = async (condicao, erro) => { for (let i = 0; i < 300; i++) { if (await js(`import('./out/renderer.js').then(m => { const nomes = m.activeTools().map(t => t.function.name); return ${condicao}; })`)) return; await new Promise(r => setTimeout(r, 50)); } throw new Error(erro); };
+    await salva(JSON.stringify({ mcpServers: { mudo: { command: 'node', args: [fake, '--mudo'] }, bom: { command: 'node', args: [fake] } } }));
+    await espera(`nomes.includes('mcp__bom__somar')`, 'o servidor bom ficou preso ao mudo');
+    const linha = nome => js(`document.querySelector('#mcp-status [data-server="${nome}"]').innerText`);
+    assert.match(await linha('mudo'), /conectando/);
+    assert.match(await linha('bom'), /● 4 ferramenta/);
+    assert.equal(await tool('mcp__bom__somar', { a: 2, b: 3 }), '5');
+    await salva('');
+    await espera(`!nomes.some(n => n.startsWith('mcp__'))`, 'MCP tools were not removed');
   });
   await check('delete_file mantém a proteção de leitura', async () => {
     assert.equal(data(await tool('delete_file', { filename: 'protected.txt' })).success, false);

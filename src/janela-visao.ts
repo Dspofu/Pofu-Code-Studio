@@ -11,9 +11,15 @@
 // partir de qual mensagem as imagens vão. Ela só anda quando as imagens depois dela passam do
 // teto, e aí anda de uma vez, até sobrarem as `manter` mais recentes. Entre um salto e outro
 // as imagens já enviadas continuam iguais e o cache do servidor vale.
+//
+// O salto também levava embora a imagem de REFERÊNCIA: numa recriação em 3D a partir de um
+// desenho, depois de oito renders o modelo seguia comparando com um original que não via mais.
+// Por isso o salto guarda (`fixa`) a primeira imagem do pedido atual, além das mais recentes.
 
 type ComImagem = {
   role?: string;
+  duranteExecucao?: boolean;
+  continuacao?: boolean;
   image?: { path?: string } | null;
   attachments?: { imagemPath?: string }[] | null;
 };
@@ -34,10 +40,22 @@ export function tetoDeImagens(ctxTokens: number, opcoes: { manter: number; maxim
   return Math.max(opcoes.manter, Math.min(opcoes.maximo, cabem));
 }
 
-// Índices das mensagens cujas imagens vão ao modelo e a marca nova (grave-a no chat).
+function primeiraDoPedido(messages: ComImagem[]): number {
+  let pedido = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === 'user' && !m.duranteExecucao && !m.continuacao) { pedido = i; break; }
+  }
+  for (let i = pedido; i < messages.length; i++) if (imagensDaMensagem(messages[i]).length) return i;
+  return -1;
+}
+
+// Índices das mensagens cujas imagens vão ao modelo e as marcas novas (grave-as no chat). A
+// `fixa` só é escolhida no salto: trocá-la entre um salto e outro mudaria o prefixo à toa.
 // `desde` além do fim vem de histórico truncado sem levar a marca junto: recomeça do zero.
-export function janelaDeVisao(messages: ComImagem[], desde: number, teto: number, manter: number): { indices: Set<number>; desde: number } {
+export function janelaDeVisao(messages: ComImagem[], desde: number, teto: number, manter: number, fixaAtual?: number): { indices: Set<number>; desde: number; fixa?: number } {
   let marca = desde > 0 && desde <= messages.length ? desde : 0;
+  let fixa = marca > 0 && fixaAtual >= 0 && fixaAtual < marca ? fixaAtual : undefined;
   let total = 0;
   for (let i = marca; i < messages.length; i++) total += imagensDaMensagem(messages[i]).length;
   if (total > teto) {
@@ -46,8 +64,11 @@ export function janelaDeVisao(messages: ComImagem[], desde: number, teto: number
     let i = messages.length - 1;
     for (; i >= marca && juntas < manter; i--) juntas += imagensDaMensagem(messages[i]).length;
     marca = i + 1;
+    const primeira = primeiraDoPedido(messages);
+    fixa = primeira >= 0 && primeira < marca ? primeira : undefined;
   }
   const indices = new Set<number>();
+  if (fixa !== undefined && imagensDaMensagem(messages[fixa]).length) indices.add(fixa);
   for (let i = marca; i < messages.length; i++) if (imagensDaMensagem(messages[i]).length) indices.add(i);
-  return { indices, desde: marca };
+  return { indices, desde: marca, fixa };
 }

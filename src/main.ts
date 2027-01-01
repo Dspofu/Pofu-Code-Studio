@@ -20,6 +20,7 @@ import packageJson from '../package.json' with { type: "json" };
 import { McpServidor, textoDoResultado, type McpConfig } from './mcp.js';
 import { McpOAuth } from './mcp-oauth.js';
 import { reparaIconeDoAtalho } from './atalho-windows.js';
+import { achataTransparencia } from './transparencia.js';
 import { normalizaPassos, instantesDosQuadros, descrevePasso, PASSOS_TOTAL_MS, type Passo } from './passos-captura.js';
 import { ConsumptionStore } from './consumption-store.js';
 import { queryConsumption, type ConsumptionConnection, type ConsumptionPeriod } from './consumption.js';
@@ -28,7 +29,7 @@ import { RemoteControl } from './remote-control.js';
 import { baixaInstalador, detectaMetodo, escolheAsset, iniciaInstaladorWindows, instalaPacoteLinux, type AssetRelease } from './updater.js';
 import { DesktopComputer } from './computer.js';
 import { windowsComputer } from './computer-windows.js';
-import { CAPTURE_LOOP_MS, CAPTURE_FRAME_MS, CAPTURE_MAX_PAGE_HEIGHT, CAPTURE_QUIET_MS, CAPTURE_SCRIPT_MS, CAPTURE_SETTLE_MS, CAPTURE_STEP_MS, CAPTURE_TOTAL_MS, COMPUTER_IMAGE_MAX_SIDE } from './constants.js';
+import { IMAGEM_PNG_MAX_BYTES, CAPTURE_LOOP_MS, CAPTURE_FRAME_MS, CAPTURE_MAX_PAGE_HEIGHT, CAPTURE_QUIET_MS, CAPTURE_SCRIPT_MS, CAPTURE_SETTLE_MS, CAPTURE_STEP_MS, CAPTURE_TOTAL_MS, COMPUTER_IMAGE_MAX_SIDE } from './constants.js';
 import { fileOps, type FileWorkerPool } from './fileworker.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -465,6 +466,7 @@ ipcMain.handle('execute-command', async (event, command, cwd, opts = {}) => {
   if (typeof cwd === 'string' && cwd && !existsSync(cwd)) return { success: false, finished: true, error: `Working directory does not exist: ${cwd}` };
   if (typeof command !== 'string' || !command.trim() || command.includes('\0') ||
       (direct && (!Array.isArray(opts.args) || opts.args.some(arg => typeof arg !== 'string' || arg.includes('\0'))))) {
+    if (direct && typeof opts.args === 'string') return { success: false, finished: true, error: 'args arrived as text that is not a valid JSON array, so nothing ran. Send args as an array of strings, or save the script with write_file and run that file.' };
     return { success: false, finished: true, error: 'Invalid command or args. command must be a nonempty string; args must be an array of strings without NUL characters.' };
   }
   const executable = command;
@@ -711,7 +713,9 @@ ipcMain.handle('mcp-sync', async (event, servers: Record<string, McpConfig> = {}
     const auth = url ? { cabecalho: () => getMcpOAuth().cabecalho(url), renovar: () => getMcpOAuth().renovar(url) } : undefined;
     const srv = new McpServidor(nome, cfg, app.getVersion(), (pid) => killTree(pid, { force: true }), auth);
     mcp.set(nome, { cfg: JSON.stringify(cfg), srv, url });
-    conexoes.push(srv.conectar());
+    // Avisa a cada servidor: esperando todos, um que não responde segurava por 90 s as
+    // ferramentas dos que já tinham conectado.
+    conexoes.push(srv.conectar().then(() => { if (!event.sender.isDestroyed()) event.sender.send('mcp-changed', estadoMcp()); }));
   }
   await Promise.all(conexoes);
   return estadoMcp();
@@ -1130,7 +1134,9 @@ ipcMain.handle('http-request', async (event, url, opts = {}) => {
 
 // Ficam no diretório de dados (e não em /tmp) para sobreviverem à reabertura de um
 // chat antigo; a poda evita crescimento sem fim.
-const SHOTS_KEEP = 60;
+// Vale para todos os chats juntos e precisa de folga sobre a janela de visão: imagem apagada do
+// disco some do payload ao reabrir a conversa, e do histórico na tela.
+const SHOTS_KEEP = 240;
 function shotsDir() {
   const dir = join(app.getPath('userData'), 'screenshots');
   mkdirSync(dir, { recursive: true });
@@ -1144,6 +1150,12 @@ function pruneShots() {
       .sort((a, b) => b.t - a.t);
     for (const { f } of files.slice(SHOTS_KEEP)) { try { unlinkSync(join(dir, f)); } catch (e) { } }
   } catch (e) { /* poda é best-effort */ }
+}
+
+// Os bytes que o modelo recebe. Quem grava e quem relê do disco passam por aqui, para a mesma imagem
+// sair igual antes e depois de reabrir o chat.
+function dataUrlParaModelo(image: Electron.NativeImage, png = image.toPNG()) {
+  return png.length <= IMAGEM_PNG_MAX_BYTES ? 'data:image/png;base64,' + png.toString('base64') : 'data:image/jpeg;base64,' + image.toJPEG(90).toString('base64');
 }
 
 // Um print de 1920px vira muitos tokens de visão sem informação extra; 1024 mantém
@@ -1197,22 +1209,51 @@ ipcMain.handle('view-image', (event, filePath, opts) => {
     let offset = 0;
     while (offset < bytes.length) { const count = readSync(fd, bytes, offset, bytes.length - offset, offset); if (!count) break; offset += count; }
     if (offset !== bytes.length) throw new Error('The image changed while being read. Retry view_image.');
-    return { success: true, ...gravaImagemParaModelo(bytes, 'image') };
+    return { success: true, ...gravaImagemParaModelo(bytes, 'image', referenciaGuardada(opts.referencia)) };
   } catch (error) { return { success: false, error: String(error?.message || error) }; }
   finally { if (fd !== undefined) closeSync(fd); }
 });
 
+// Só cópia que o próprio app gravou: o caminho vem do renderer.
+function referenciaGuardada(caminho: unknown) {
+  if (typeof caminho !== 'string' || dirname(resolve(caminho)) !== resolve(shotsDir()) || !existsSync(caminho)) return null;
+  const image = nativeImage.createFromPath(caminho);
+  return image.isEmpty() ? null : image;
+}
+
+// O modelo comparava o render com uma referência vista 60 mensagens antes e entregou um boneco com os
+// olhos atrás do bico como pronto. Na mesma imagem e na mesma altura, a peça errada aparece ao lado da certa.
+function ladoALado(esquerda: Electron.NativeImage, direita: Electron.NativeImage) {
+  const vao = 12, a = esquerda.getSize(), b = direita.getSize();
+  const altura = Math.max(1, Math.round(Math.min(a.height, b.height, (COMPUTER_IMAGE_MAX_SIDE - vao) / (a.width / a.height + b.width / b.height))));
+  const [e, d] = [esquerda, direita].map(im => im.resize({ height: altura, width: Math.max(1, Math.round(im.getSize().width * altura / im.getSize().height)) }));
+  const we = e.getSize().width, wd = d.getSize().width, W = we + vao + wd, be = e.toBitmap(), bd = d.toBitmap();
+  const buf = Buffer.alloc(W * altura * 4, 255);
+  for (let y = 0; y < altura; y++) {
+    be.copy(buf, y * W * 4, y * we * 4, (y + 1) * we * 4);
+    bd.copy(buf, (y * W + we + vao) * 4, y * wd * 4, (y + 1) * wd * 4);
+  }
+  return nativeImage.createFromBitmap(buf, { width: W, height: altura });
+}
+
+function semTransparencia(image: Electron.NativeImage) {
+  const pixels = image.toBitmap(), { mudou, avisar } = achataTransparencia(pixels);
+  return { image: mudou ? nativeImage.createFromBitmap(pixels, image.getSize()) : image, avisar };
+}
+
 // Imagem que chega de fora (arquivo do projeto, resultado de ferramenta MCP) vira o PNG que
 // segue como pixels: gravado em screenshots/, de onde o hydrateShots relê ao reabrir o chat.
-function gravaImagemParaModelo(bytes: Buffer, prefixo: string) {
+function gravaImagemParaModelo(bytes: Buffer, prefixo: string, referencia: Electron.NativeImage | null = null) {
   if (!tipoDaImagem(bytes)) throw new Error('Unsupported image format. Use PNG, JPEG, GIF, BMP or WebP.');
   let image = nativeImage.createFromBuffer(bytes);
   if (image.isEmpty()) throw new Error('The file could not be decoded as an image.');
   const size = image.getSize(), scale = Math.min(1, COMPUTER_IMAGE_MAX_SIDE / Math.max(size.width, size.height));
   if (scale < 1) image = image.resize({ width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale)) });
+  const achatada = semTransparencia(image);
+  image = referencia ? ladoALado(referencia, achatada.image) : achatada.image;
   const png = image.toPNG(), path = join(shotsDir(), `${prefixo}-${randomUUID()}.png`);
   writeFileSync(path, png); pruneShots();
-  return { path, dataUrl: 'data:image/png;base64,' + png.toString('base64'), ...image.getSize(), original_width: size.width, original_height: size.height };
+  return { path, ladoALado: !!referencia, transparente: achatada.avisar, dataUrl: dataUrlParaModelo(image, png), ...image.getSize(), original_width: size.width, original_height: size.height };
 }
 
 // O histórico guarda uma imagem por resultado de ferramenta, então só a primeira que decodifica
@@ -1858,7 +1899,7 @@ ipcMain.handle('capture-page', async (event, url, opts = {}) => {
     return {
       success: true, url: endereco, path: file, title, httpStatus: rede.httpStatus,
       width: size.width, height: size.height,
-      dataUrl: 'data:image/png;base64,' + forModel.toPNG().toString('base64'),
+      dataUrl: dataUrlParaModelo(forModel),
       console: logs, netErrors: rede.netErrors, text, selectorFound, scriptResult, scriptError, notas,
       passos: diario.length ? diario : undefined, quadros: quadros.length || undefined,
       recorte: recortada ? opts.cropSelector : undefined, recorteFalhou: recorteFalhou || undefined
@@ -1898,15 +1939,15 @@ ipcMain.handle('save-attachment-image', async (event, dataUrl, nome) => {
     const size = img.getSize();
     // Mesma redução do print, pelo mesmo motivo: foto de celular tem 4000px de largura e
     // custa milhares de tokens de visão sem mostrar nada a mais do que 1024 já mostra.
-    const paraModelo = size.width > SHOT_MODEL_WIDTH ? img.resize({ width: SHOT_MODEL_WIDTH }) : img;
+    const { image: paraModelo, avisar } = semTransparencia(size.width > SHOT_MODEL_WIDTH ? img.resize({ width: SHOT_MODEL_WIDTH }) : img);
     const limpo = String(nome || 'anexo').replace(/[^\w.-]+/g, '_').slice(-40);
     const file = join(shotsDir(), `anexo-${Date.now()}-${limpo}.png`);
     const png = paraModelo.toPNG();
     writeFileSync(file, png);
     pruneShots();
     return {
-      success: true, path: file, width: size.width, height: size.height,
-      dataUrl: 'data:image/png;base64,' + png.toString('base64')
+      success: true, path: file, width: size.width, height: size.height, transparente: avisar,
+      dataUrl: dataUrlParaModelo(paraModelo, png)
     };
   } catch (err) {
     return { success: false, error: err.message };
@@ -1928,11 +1969,15 @@ function tipoDaImagem(buf) {
   return null;
 }
 
-ipcMain.handle('read-image', async (event, filePath) => {
+ipcMain.handle('read-image', async (event, filePath, paraModelo = false) => {
   try {
     const buf = readFileSync(filePath);
     const tipo = tipoDaImagem(buf);
     if (!tipo) return { success: false, error: `"${filePath}" is not a decodable image` };
+    if (paraModelo && tipo === 'image/png' && buf.length > IMAGEM_PNG_MAX_BYTES) {
+      const image = nativeImage.createFromBuffer(buf);
+      if (!image.isEmpty()) return { success: true, dataUrl: dataUrlParaModelo(image, buf) };
+    }
     return { success: true, dataUrl: `data:${tipo};base64,` + buf.toString('base64') };
   } catch (err) {
     return { success: false, error: err.message };

@@ -29,6 +29,19 @@ export function retryAfterMs(cabecalho: string | null | undefined, corpo = '', a
   return Math.round(m[2]?.toLowerCase() === 'ms' ? n : n * 1000);
 }
 
+// O erro que chega dentro do stream não tem status HTTP próprio (a resposta já saiu como 200). Vale
+// o código do corpo, quando é um; pedido inválido é determinístico; o resto conta como falha do
+// servidor, que se repete.
+export function statusDoErroNoStream(erro: any): number {
+  const codigo = [erro?.code, erro?.status].map(Number).find(n => n >= 400 && n < 600);
+  if (codigo) return codigo;
+  const tipo = `${erro?.type ?? ''} ${erro?.code ?? ''}`;
+  if (/authentication|invalid_api_key|permission/i.test(tipo)) return 401;
+  if (/rate_limit|quota/i.test(tipo)) return 429;
+  if (/invalid_request|context_length|exceed_context|not_supported/i.test(tipo)) return 400;
+  return 500;
+}
+
 export class RetryPolicy {
   private falhas = 0;
   private ultima = '';

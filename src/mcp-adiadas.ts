@@ -36,7 +36,7 @@ export function descricaoDoCarregador(adiadas: FerramentaAdiada[]): string {
   return 'Loads MCP server tools that are not in your tool list yet (kept out so every request stays small). ' +
     'Before calling one of the tools below, load it here by name, or by a keyword query when you do not know the name. ' +
     'Loaded tools stay in your tool list for the rest of the chat and are called directly by their full name. ' +
-    'Never guess the arguments of a tool you have not loaded.\nAvailable, by server:\n' + linhas.join('\n');
+    'Never guess the arguments of a tool you have not loaded. An mcp__ tool already in your tool list needs no loading: call it directly.\nAvailable, by server:\n' + linhas.join('\n');
 }
 
 export const SCHEMA_CARREGADOR = {
@@ -50,9 +50,29 @@ export const SCHEMA_CARREGADOR = {
 const normaliza = (s: string) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 const palavras = (s: string) => normaliza(s).split(/[^a-z0-9]+/).filter(p => p.length > 1);
 
-export function resolveCarga(args: { names?: unknown; query?: unknown }, adiadas: FerramentaAdiada[]) {
+// Num chat real, "blender render screenshot … batch … camera" buscava as ferramentas do servidor
+// do Blender, que já iam no payload. A busca só via as adiadas do OUTRO servidor e carregou oito
+// que batiam em "batch" e "camera", três delas geradores pagos, e o schema novo zerou o cache de
+// prefixo (45 s até o primeiro token). Por isso as diretas também concorrem, a consulta que cita um
+// servidor procura só nele, e quem fica abaixo da metade da melhor nota não entra.
+const CORTE_RELEVANCIA = 0.5;
+const DIRETAS_LISTADAS_MAX = 15;
+
+function pontua(f: FerramentaAdiada, termos: string[]): number {
+  const nome = palavras(f.tool), desc = palavras(f.description);
+  let pontos = 0;
+  for (const t of termos) {
+    if (nome.includes(t)) pontos += 4;
+    else if (nome.some(p => p.startsWith(t) || t.startsWith(p) && p.length > 3)) pontos += 2;
+    if (desc.includes(t)) pontos += 1;
+  }
+  return pontos;
+}
+
+export function resolveCarga(args: { names?: unknown; query?: unknown }, adiadas: FerramentaAdiada[], diretas: FerramentaAdiada[] = []) {
   const porNome = new Map<string, FerramentaAdiada>();
-  for (const f of adiadas) { porNome.set(normaliza(f.nome), f); if (!porNome.has(normaliza(f.tool))) porNome.set(normaliza(f.tool), f); }
+  for (const f of [...adiadas, ...diretas]) { porNome.set(normaliza(f.nome), f); if (!porNome.has(normaliza(f.tool))) porNome.set(normaliza(f.tool), f); }
+  const ehDireta = new Set(diretas.map(f => f.nome));
   const escolhidas = new Map<string, FerramentaAdiada>();
   const naoAchadas: string[] = [];
   const nomes = Array.isArray(args?.names) ? args.names : typeof args?.names === 'string' ? String(args.names).split(/[,\s]+/) : [];
@@ -60,21 +80,27 @@ export function resolveCarga(args: { names?: unknown; query?: unknown }, adiadas
     const f = porNome.get(normaliza(n)) || porNome.get(normaliza(n.split('__').pop()));
     if (f) escolhidas.set(f.nome, f); else naoAchadas.push(n);
   }
-  const termos = palavras(String(args?.query || '') + ' ' + naoAchadas.join(' '));
+  const termos = [...new Set(palavras(String(args?.query || '') + ' ' + naoAchadas.join(' ')))];
+  let servidorInteiro = false;
   if (termos.length) {
-    const pontuadas = adiadas.filter(f => !escolhidas.has(f.nome)).map(f => {
-      const nome = palavras(f.tool.replace(/_/g, ' ')), desc = palavras(f.description);
-      let pontos = 0;
-      for (const t of termos) {
-        if (nome.includes(t)) pontos += 4;
-        else if (nome.some(p => p.startsWith(t) || t.startsWith(p) && p.length > 3)) pontos += 2;
-        if (desc.includes(t)) pontos += 1;
-      }
-      return { f, pontos };
-    }).filter(x => x.pontos > 0).sort((a, b) => b.pontos - a.pontos);
-    for (const { f } of pontuadas.slice(0, MAX_CARGA_POR_CONSULTA)) escolhidas.set(f.nome, f);
+    const todasAs = [...adiadas, ...diretas];
+    const citado = (f: FerramentaAdiada) => palavras(f.server).some(p => termos.includes(p));
+    // Consulta que cita um servidor quer as ferramentas DELE: as de outro só entram pelo nome.
+    const universo = todasAs.some(citado) ? todasAs.filter(citado) : todasAs;
+    const pontuadas = universo.filter(f => !escolhidas.has(f.nome))
+      .map(f => ({ f, pontos: pontua(f, termos) }))
+      .filter(x => x.pontos > 0).sort((a, b) => b.pontos - a.pontos);
+    const minimo = pontuadas.length ? pontuadas[0].pontos * CORTE_RELEVANCIA : 0;
+    for (const { f } of pontuadas.filter(x => x.pontos >= minimo).slice(0, MAX_CARGA_POR_CONSULTA)) escolhidas.set(f.nome, f);
+    // Servidor citado que já vai inteiro no payload: "render material" batia só no resumo da
+    // cena, quando quem resolvia era a execução de código. A lista toda diz também o que não há.
+    if (universo !== todasAs && universo.length <= DIRETAS_LISTADAS_MAX && universo.every(f => ehDireta.has(f.nome))) {
+      servidorInteiro = true;
+      for (const f of universo) escolhidas.set(f.nome, f);
+    }
   }
-  return { carregar: [...escolhidas.values()], naoAchadas };
+  const todas = [...escolhidas.values()];
+  return { carregar: todas.filter(f => !ehDireta.has(f.nome)), jaDisponiveis: todas.filter(f => ehDireta.has(f.nome)), naoAchadas, servidorInteiro };
 }
 
 // O modelo às vezes embrulha os argumentos num campo que o schema não tem: visto com o
@@ -94,12 +120,15 @@ export function desembrulhaArgs(args: any, schema: any): { args: any; campo: str
   return { args: dentro, campo: chaves[0] };
 }
 
-export function respostaDaCarga(carregar: FerramentaAdiada[], naoAchadas: string[], jaCarregadas: Set<string>): string {
-  if (!carregar.length) {
+export function respostaDaCarga(carregar: FerramentaAdiada[], naoAchadas: string[], jaCarregadas: Set<string>, jaDisponiveis: FerramentaAdiada[] = [], servidorInteiro = false): string {
+  if (!carregar.length && !jaDisponiveis.length) {
     return JSON.stringify({ error: `No MCP tool matched${naoAchadas.length ? ': ' + naoAchadas.join(', ') : ''}.`,
       hint: 'Use a name from the list in the load_mcp_tools description, or a shorter keyword query.' });
   }
   const linhas = carregar.map(f => `- ${f.nome}${jaCarregadas.has(f.nome) ? ' (already loaded)' : ''}: ${primeiraFrase(f.description)}`);
-  return `Loaded ${carregar.length} MCP tool(s); their full schemas are now in your tool list. Call them directly:\n` + linhas.join('\n') +
+  const partes: string[] = [];
+  if (jaDisponiveis.length) partes.push(`Already in your tool list, no loading needed — call them directly: ${jaDisponiveis.map(f => f.nome).join(', ')}${servidorInteiro ? '. That server offers no other tools here: do the rest with these.' : ''}`);
+  if (carregar.length) partes.push(`Loaded ${carregar.length} MCP tool(s); their full schemas are now in your tool list. Call them directly:\n` + linhas.join('\n'));
+  return partes.join('\n') +
     (naoAchadas.length ? `\nNot found by exact name: ${naoAchadas.join(', ')} (searched them as keywords).` : '');
 }

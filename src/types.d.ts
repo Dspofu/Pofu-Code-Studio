@@ -146,6 +146,8 @@ interface Attachment {
   imagemPath?: string;
   /** true quando a imagem não pôde ser lida pelo app: o modelo é avisado disso, e não de que "não vê imagens". */
   imagemIlegivel?: boolean;
+  /** true quando a imagem tinha fundo transparente e foi salva sobre cinza (`src/transparencia.ts`). */
+  fundoTransparente?: boolean;
 }
 
 interface ToolCall {
@@ -243,6 +245,8 @@ interface Chat {
   /** Índice a partir do qual as imagens voltam ao modelo como pixels. Só anda em saltos,
    *  para as imagens já enviadas não mudarem a cada turno (ver src/janela-visao.ts). */
   visaoDesde?: number;
+  /** Índice da imagem de referência do pedido, que segue indo ao modelo mesmo antes de `visaoDesde`. */
+  visaoFixa?: number;
   /** A última execução do agente terminou antes da resposta final (erro, Parar, corte).
    *  Persistido para o botão de continuar sobreviver a reabrir o app. */
   interrompido?: boolean;
@@ -309,6 +313,7 @@ interface ElectronAPI {
   outline(target: string, opts?: any): Promise<any>;
   mcpSync(servers: Record<string, any>): Promise<McpEstado[]>;
   mcpStatus(): Promise<McpEstado[]>;
+  onMcpChanged(fn: (estado: McpEstado[]) => void): () => void;
   mcpLogin(server: string): Promise<{ success: boolean; error?: string; estado: McpEstado[] }>;
   mcpLogout(server: string): Promise<{ success: boolean; estado: McpEstado[] }>;
   mcpCall(server: string, tool: string, args: any, opts?: { vision?: boolean }): Promise<{ success: boolean; isError?: boolean; text?: string; error?: string; image?: { path: string; dataUrl: string; width: number; height: number } }>;
@@ -326,8 +331,8 @@ interface ElectronAPI {
   computerAction(args: { action: 'click' | 'double_click' | 'move' | 'scroll' | 'key' | 'type'; screenshot_id: string; x?: number; y?: number; button?: 'left' | 'right' | 'middle'; direction?: 'up' | 'down' | 'left' | 'right'; amount?: number; keys?: string[]; text?: string }): Promise<any>;
   cancelComputer(): Promise<any>;
   onComputerStopped(fn: () => void): () => void;
-  viewImage(filePath: string, opts: { workspace: string }): Promise<any>;
-  readImage(filePath: string): Promise<any>;
+  viewImage(filePath: string, opts: { workspace: string; referencia?: string }): Promise<any>;
+  readImage(filePath: string, paraModelo?: boolean): Promise<any>;
   saveAttachmentImage(dataUrl: string, nome: string): Promise<any>;
   executeCommand(command: string, cwd: string, opts?: any): Promise<any>;
   readProcessOutput(pid: number): Promise<any>;

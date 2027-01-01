@@ -63,7 +63,7 @@ ipcMain.handle = (channel, handler) => registerHandler(channel, async (event, ..
   return handler(event, ...args);
 });
 
-let roteiro = null;
+let roteiro = null, maxImagens = 0, cortes = 0;
 const corpos = [];
 const server = createServer((req, res) => {
   res.setHeader('Content-Type', 'application/json');
@@ -76,6 +76,12 @@ const server = createServer((req, res) => {
   req.on('data', chunk => raw += chunk);
   req.on('end', () => {
     corpos.push(JSON.parse(raw));
+    // Servidor que não aguenta mais que N imagens: recusa o corpo (413) ou fecha sem responder.
+    if (maxImagens && corpos.at(-1).messages.flatMap(m => Array.isArray(m.content) ? m.content : []).filter(c => c.type === 'image_url').length > Math.abs(maxImagens)) {
+      cortes++;
+      if (maxImagens > 0) { res.statusCode = 413; return res.end(JSON.stringify({ error: 'Corpo da requisição grande demais.' })); }
+      res.setHeader('Content-Type', 'text/html'); return res.end('<!doctype html><html></html>');
+    }
     const passo = roteiro?.shift() || { content: 'FIM_SEM_ROTEIRO' };
     const delta = passo.tool ? { tool_calls: [{ index: 0, id: passo.id, type: 'function', function: { name: passo.tool, arguments: JSON.stringify(passo.args || {}) } }] }
       : { content: passo.content };
@@ -162,8 +168,34 @@ async function main() {
     assert.match(valid.image.dataUrl, /^data:image\/png;base64,/);
     assert.equal(data(await tool('view_image', { filename: '../fora.png' })).success, false);
     assert.equal(data(await tool('view_image', { filename: 'texto.png' })).success, false);
+    const errado = data(await tool('view_image', { filename: 'image.png' }));
+    assert.match(errado.error, /^File not found: image\.png$/);
+    assert.ok(errado.did_you_mean.includes('imagem.png'));
+    const so = await ipc('viewImage', 'imagem.png', { workspace }), par = await ipc('viewImage', 'imagem.png', { workspace, referencia: so.path });
+    assert.equal(so.ladoALado, false); assert.equal(par.ladoALado, true);
+    assert.equal(par.height, so.height); assert.equal(par.width, so.width * 2 + 12);
+    assert.equal((await ipc('viewImage', 'imagem.png', { workspace, referencia: join(profile, 'fora.png') })).ladoALado, false);
     assert.equal((await ipc('viewImage', join(profile, 'fora.png'), { workspace })).success, false);
     assert.equal((await ipc('viewImage', join(workspace, 'atalho', 'fora.png'), { workspace })).success, false);
+  });
+
+  await check('imagem com fundo transparente chega sobre cinza, no view_image e no anexo', async () => {
+    const lado = 20, px = Buffer.alloc(lado * lado * 4);
+    for (let i = 0; i < lado * lado; i++) if (i % lado >= lado / 2) px[i * 4 + 3] = 255;
+    const vazada = nativeImage.createFromBitmap(px, { width: lado, height: lado });
+    writeFileSync(join(workspace, 'vazada.png'), vazada.toPNG());
+    const confere = dataUrl => {
+      const saida = nativeImage.createFromDataURL(dataUrl).toBitmap();
+      assert.deepEqual([...saida.subarray(0, 4)], [128, 128, 128, 255], 'fundo');
+      assert.deepEqual([...saida.subarray((lado - 1) * 4, lado * 4)], [0, 0, 0, 255], 'desenho');
+    };
+    const visto = await tool('view_image', { filename: 'vazada.png' });
+    confere(visto.image.dataUrl);
+    assert.match(data(visto).transparent_background, /not part of the picture/);
+    assert.equal(data(await tool('view_image', { filename: 'imagem.png' })).transparent_background, undefined);
+    const anexo = await ipc('saveAttachmentImage', vazada.toDataURL(), 'vazada.png');
+    confere(anexo.dataUrl);
+    assert.equal(anexo.transparente, true);
   });
 
   await check('janela externa não pode habilitar desktop, ler store ou usar os novos IPCs', async () => {
@@ -286,6 +318,27 @@ async function main() {
     assert.ok((await active()).includes('view_attachment'));
     const history = await js(`import('./out/renderer.js').then(m=>m.activeChat().messages)`);
     assert.equal(JSON.stringify(history).includes('data:image'), false);
+  });
+
+  await check('imagem pesada vai em JPEG e sai igual do disco; leve continua PNG', async () => {
+    const pixels = require('node:crypto').randomBytes(700 * 500 * 4);
+    for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
+    const pesada = await ipc('saveAttachmentImage', nativeImage.createFromBitmap(pixels, { width: 700, height: 500 }).toDataURL(), 'pesada.png');
+    assert.ok(pesada.dataUrl.startsWith('data:image/jpeg;base64,'));
+    assert.equal((await ipc('readImage', pesada.path, true)).dataUrl, pesada.dataUrl);
+    assert.ok((await ipc('readImage', pesada.path)).dataUrl.startsWith('data:image/png;base64,'), 'na tela segue o arquivo original');
+  });
+
+  await check('mais de 8 imagens continuam indo; servidor que não aguenta recebe só a referência e as recentes', async () => {
+    const imagens = corpo => corpo.messages.flatMap(m => Array.isArray(m.content) ? m.content : []).filter(c => c.type === 'image_url').length;
+    const salvo = await ipc('saveAttachmentImage', fixtureImage.toDataURL(), 'serie.png');
+    const encher = () => js(`import('./out/renderer.js').then(m => { const c = m.activeChat(); c.messages.length = 0; c.visaoDesde = 0; c.visaoFixa = undefined; c.messages.push({ role: 'user', content: 'Série.' }); for (let i = 0; i < 12; i++) c.messages.push({ role: 'assistant', content: '', tool_calls: [{ id: 's' + i, type: 'function', function: { name: 'view_image', arguments: '{}' } }] }, { role: 'tool', tool_call_id: 's' + i, name: 'view_image', content: '{}', image: { path: ${JSON.stringify(salvo.path)} } }); c.messages.push({ role: 'assistant', content: 'ok' }); })`);
+    for (const [limite, fim, falhas] of [[0, 'FIM_DOZE', 0], [5, 'FIM_413', 1], [-5, 'FIM_CORTE', 2]]) {
+      await encher(); maxImagens = limite; cortes = 0;
+      await start([{ content: fim }], 'Continue a série.'); await finish(fim);
+      assert.equal(cortes, falhas, fim); assert.equal(imagens(corpos.at(-1)), limite ? 2 : 12, fim);
+    }
+    maxImagens = 0;
   });
 
   await check('revogar permissão fecha acesso direto ao IPC e remove ferramentas', async () => {
